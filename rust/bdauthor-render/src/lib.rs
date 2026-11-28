@@ -637,14 +637,39 @@ impl FontRenderer {
                     let rs = self.cached_sprite(hkey(|hh| ("decor_image", Arc::as_ptr(&src) as usize, nw, nh).hash(hh)), || resize(&src, nw, nh));
                     blit(&mut im, &rs, *x + (*w - nw as i32) / 2, *y + (*h - nh as i32) / 2, 1.0);
                 }
+                Decor::Rotated { deg, inner } => {
+                    // dessin a plat sur un calque transparent (avec la place de ce qui deborde du cadre), tourne autour du centre
+                    let (x, y, w, h) = inner.rect();
+                    let m = self.decor_pad(inner);
+                    let (lw, lh) = (w + 2 * m, h + 2 * m);
+                    if lw <= 0 || lh <= 0 { continue; }
+                    let flat = self.compose_on(RgbaImage::new(lw as u32, lh as u32), &[inner.shifted(m - x, m - y)])?;
+                    let (r, (ox, oy)) = bdauthor_core::rotate::rotate_image(&flat, *deg, (m as f64 + w as f64 / 2.0, m as f64 + h as f64 / 2.0));
+                    blit(&mut im, &r, x - m + ox, y - m + oy, 1.0);
+                }
             }
         }
         Ok(im)
     }
 
+    /// Marge (pixels) autour du cadre d'un dessin ou il peut deborder : texte plus haut ou plus large que son cadre, contour,
+    /// trait d'une forme.
+    fn decor_pad(&self, d: &Decor) -> i32 {
+        match d {
+            Decor::Text { text, w, h, size, font, deco, .. } => {
+                let custom = self.custom_font(font, Path::new(""));
+                let (mx, my) = text_overflow(custom.as_deref().unwrap_or(&self.font), text, *size as f32, *w, *h);
+                mx.max(my) + deco.outline.max(0) + 2
+            }
+            Decor::Shape { paint, .. } => paint.stroke_px.max(0) + 2,
+            Decor::Image { .. } => 1,
+            Decor::Rotated { inner, .. } => self.decor_pad(inner),
+        }
+    }
+
     /// Feuille entiere (jaquette ou etiquette, fond perdu compris) a `dpi` points par pouce : zones colorees, image de fond, puis
     /// elements dans leur ordre ; `vars` remplit les champs automatiques des textes.
-    /// Un element tourne est dessine a plat sur le morceau correspondant, tourne dans l'autre sens, puis remis en place.
+    /// Un element tourne est dessine a plat sur un calque transparent, tourne (avec lissage) autour de son pivot, puis pose.
     pub fn render_sheet(&self, doc: &dyn bdauthor_core::cover::SheetDoc, dpi: u32, project_dir: &Path, vars: &std::collections::BTreeMap<String, String>) -> Result<RgbaImage> {
         Ok(self.render_sheet_region(doc, dpi, project_dir, vars, None)?.0)
     }
@@ -663,7 +688,7 @@ impl FontRenderer {
 
     /// Comme `render_sheet_region` a partir d'une mise en page deja calculee (`layout_with`) : permet de dessiner dans un autre thread.
     pub fn render_layout_region(&self, mut lay: bdauthor_core::cover::CoverLayout, dpi: u32, region: Option<(i32, i32, i32, i32)>) -> Result<(RgbaImage, (i32, i32))> {
-        use bdauthor_core::cover::{crop, rotate_quarters};
+        use bdauthor_core::cover::{crop, decor_margin};
         let prof = std::env::var_os("BDAUTHOR_PROFILE").map(|_| std::time::Instant::now());
         let t_layout = prof.map(|t| t.elapsed());
         let (sw, sh) = (lay.size.0 as i32, lay.size.1 as i32);
@@ -676,9 +701,9 @@ impl FontRenderer {
             // les elements tournes qui touchent la zone sont inclus en entier
             loop {
                 let mut grew = false;
-                for (d, rot) in &lay.items {
-                    if *rot == 0 { continue; }
-                    let (x, y, w, h) = d.rect();
+                for (d, sp) in &lay.items {
+                    if !sp.is_rotated() { continue; }
+                    let (x, y, w, h) = sp.bbox(d.rect(), decor_margin(d));
                     let (ix0, iy0, ix1, iy1) = (x.max(0), y.max(0), (x + w).min(sw), (y + h).min(sh));
                     if ix0 < x1 && ix1 > x0 && iy0 < y1 && iy1 > y0 && (ix0 < x0 || iy0 < y0 || ix1 > x1 || iy1 > y1) {
                         (x0, y0, x1, y1) = (x0.min(ix0), y0.min(iy0), x1.max(ix1), y1.max(iy1));
@@ -724,31 +749,31 @@ impl FontRenderer {
         }
         if partial {
             // coordonnees relatives a la zone ; les elements hors zone sont ignores (sauf tournes, deja inclus)
-            lay.items = lay.items.into_iter().filter_map(|(d, rot)| {
+            lay.items = lay.items.into_iter().filter_map(|(d, sp)| {
+                let (bx, by, bw, bh) = sp.bbox(d.rect(), if sp.is_rotated() { decor_margin(&d) } else { 0 });
+                if bx + bw <= x0 || bx >= x1 || by + bh <= y0 || by >= y1 { return None; }
                 let (x, y, w, h) = d.rect();
-                if x + w <= x0 || x >= x1 || y + h <= y0 || y >= y1 { return None; }
-                Some((d.with_rect(x - ox, y - oy, w, h), rot))
+                Some((d.with_rect(x - ox, y - oy, w, h), sp.shifted(-ox as f64, -oy as f64)))
             }).collect();
         }
-        for (d, rot) in lay.items {
+        for (d, sp) in lay.items {
             // image introuvable : l'element est ignore (l'apercu reste affiche)
             if let bdauthor_core::cover::CoverDecor::Image { path, .. } = &d {
                 if self.cached_image(path).is_err() { continue; }
             }
-            if rot == 0 {
+            if !sp.is_rotated() {
                 im = self.draw_cover_decor(im, &d)?;
                 continue;
             }
-            let q: u32 = if rot == 90 { 1 } else { 3 };
+            // calque transparent un peu plus grand que le cadre (contour, ombre, bords lisses), tourne autour du pivot
             let (x, y, w, h) = d.rect();
-            let region = crop(&im, x, y, w, h);
-            if region.width == 0 || region.height == 0 {
-                continue;
-            }
-            let flat = rotate_quarters(&region, 4 - q);
-            let (fw, fh) = (flat.width as i32, flat.height as i32);
-            let done = self.draw_cover_decor(flat, &d.with_rect(0, 0, fw, fh))?;
-            blit(&mut im, &rotate_quarters(&done, q), x.max(0), y.max(0), 1.0);
+            let m = decor_margin(&d);
+            let (lw, lh) = (w + 2 * m, h + 2 * m);
+            if w <= 0 && h <= 0 || lw <= 0 || lh <= 0 || lw as i64 * lh as i64 > 400_000_000 { continue; }
+            let flat = self.draw_cover_decor(RgbaImage::new(lw as u32, lh as u32), &d.with_rect(m, m, w, h))?;
+            let (lx, ly) = (x - m, y - m);
+            let (rot, (rx, ry)) = bdauthor_core::rotate::rotate_image(&flat, sp.deg, (sp.cx - lx as f64, sp.cy - ly as f64));
+            blit(&mut im, &rot, lx + rx, ly + ry, 1.0);
         }
         if let (Some(t), Some(tl), Some(tp)) = (prof, t_layout, t_pre) {
             eprintln!("[profil] feuille {dpi} dpi region {:?} -> {}x{} px : mise en page {:.1} ms, zone {:.1} ms, fond+elements {:.1} ms, total {:.1} ms", region, im.width, im.height, tl.as_secs_f64() * 1e3, (tp - tl).as_secs_f64() * 1e3, (t.elapsed() - tp).as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3);
@@ -1778,6 +1803,14 @@ impl FontRenderer {
         let mut k = 0usize;
         for (idx, it) in design.items.iter().enumerate() {
             let (x, y, w, h) = (r(it.x), r(it.y), r(it.w).max(1), r(it.h).max(1));
+            // element tourne : chaque image posee tourne autour du centre du cadre de l'element
+            let ang = it.angle();
+            let put = |im: &mut RgbaImage, spr: &RgbaImage, px: i32, py: i32, a: f32| {
+                if !bdauthor_core::rotate::is_rotated(ang) { blit(im, spr, px, py, a); return; }
+                let pivot = (x as f64 + w as f64 / 2.0 - px as f64, y as f64 + h as f64 / 2.0 - py as f64);
+                let (rot, (ox, oy)) = bdauthor_core::rotate::rotate_image(spr, ang, pivot);
+                blit(im, &rot, px + ox, py + oy, a);
+            };
             let st = it.look.style.as_ref().unwrap_or(style).scaled(s);
             let (mx, my) = st.margins(w, h);
             let state = if selected == Some(idx) { if activated { 2usize } else { 1 } } else { 0 };
@@ -1797,7 +1830,7 @@ impl FontRenderer {
                     let deco = deco.scaled(s);
                     if link.is_none() {
                         let (spr, px, py) = self.text_sprite(text, r(*sz), *color, *align, font, project_dir, w, h, &deco);
-                        blit(&mut im, &spr, x - px, y - py, 1.0);
+                        put(&mut im, &spr, x - px, y - py, 1.0);
                         continue;
                     }
                     let spr = if skinned { skin_state() } else { None }.unwrap_or_else(|| {
@@ -1808,12 +1841,12 @@ impl FontRenderer {
                             self.decor_button(&d, w as u32, h as u32, &st)[state].as_ref().clone()
                         })
                     });
-                    blit(&mut im, &spr, x - mx, y - my, 1.0);
+                    put(&mut im, &spr, x - mx, y - my, 1.0);
                 }
                 Kind::Image { path, link, .. } => {
                     // image pas encore choisie (ou image de video pas encore extraite) : simple cadre sombre
                     if path.is_empty() {
-                        if w > 0 && h > 0 { blit(&mut im, &rounded_rect(w as u32, h as u32, 0.0, [44, 46, 54]), x, y, 0.85); }
+                        if w > 0 && h > 0 { put(&mut im, &rounded_rect(w as u32, h as u32, 0.0, [44, 46, 54]), x, y, 0.85); }
                         continue;
                     }
                     let Ok(src) = self.cached_image(&abs(path)) else { continue };
@@ -1821,7 +1854,7 @@ impl FontRenderer {
                         let sc = (w as f64 / src.width as f64).min(h as f64 / src.height as f64);
                         let (nw, nh) = (((src.width as f64 * sc).round() as u32).max(1), ((src.height as f64 * sc).round() as u32).max(1));
                         let rs = self.cached_sprite(hkey(|hh| ("image", Arc::as_ptr(&src) as usize, nw, nh).hash(hh)), || resize(&src, nw, nh));
-                        blit(&mut im, &rs, x + (w - nw as i32) / 2, y + (h - nh as i32) / 2, 1.0);
+                        put(&mut im, &rs, x + (w - nw as i32) / 2, y + (h - nh as i32) / 2, 1.0);
                         continue;
                     }
                     let spr = if skinned { skin_state() } else { None }.unwrap_or_else(|| {
@@ -1831,9 +1864,16 @@ impl FontRenderer {
                             self.decor_button(&d, w as u32, h as u32, &st)[state].as_ref().clone()
                         })
                     });
-                    blit(&mut im, &spr, x - mx, y - my, 1.0);
+                    put(&mut im, &spr, x - mx, y - my, 1.0);
                 }
-                Kind::Shape { shape, paint } => draw_paint(&mut im, *shape, (x, y, w, h), &paint.scaled(s)),
+                Kind::Shape { shape, paint } => {
+                    let paint = paint.scaled(s);
+                    if !bdauthor_core::rotate::is_rotated(ang) { draw_paint(&mut im, *shape, (x, y, w, h), &paint); continue; }
+                    let m = paint.stroke_px.max(0) + 2;
+                    let mut spr = RgbaImage::new((w + 2 * m) as u32, (h + 2 * m) as u32);
+                    draw_paint(&mut spr, *shape, (m, m, w, h), &paint);
+                    put(&mut im, &spr, x - m, y - m, 1.0);
+                }
                 Kind::Slot { thumb_h, .. } => {
                     let th = r(*thumb_h).clamp(1, h);
                     let rank = k;
@@ -1848,13 +1888,13 @@ impl FontRenderer {
                         let thumb = thumb.unwrap_or_else(|| placeholder_thumb(w as u32, th as u32, rank + 1, &self.font));
                         self.thumb_button(&thumb, &label, w as u32, h as u32, th as u32, &st)[state].as_ref().clone()
                     });
-                    blit(&mut im, &n, x - mx, y - my, 1.0);
+                    put(&mut im, &n, x - mx, y - my, 1.0);
                 }
                 Kind::Nav { action, text, .. } => {
                     let n = if skinned { skin_state() } else { None }.unwrap_or_else(|| {
                         self.cached_sprite(hkey(|hh| ("bouton", text, w, h, &st, state).hash(hh)), || self.text_button(text, w as u32, h as u32, &st)[state].as_ref().clone())
                     });
-                    blit(&mut im, &n, x - mx, y - my, if nav_applicable(*action, page, pages) { 1.0 } else { 0.35 });
+                    put(&mut im, &n, x - mx, y - my, if nav_applicable(*action, page, pages) { 1.0 } else { 0.35 });
                 }
             }
         }

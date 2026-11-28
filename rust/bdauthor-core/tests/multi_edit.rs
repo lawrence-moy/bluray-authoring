@@ -67,11 +67,11 @@ fn cover_items_change_together() {
     ];
     let before = items[0].clone();
     if let CoverKind::Text { color, fx, .. } = &mut items[0].kind { *color = [0, 0, 255]; fx.bold = true; }
-    items[0].rot = 90;
+    items[0].rot = 90.0;
     let img = items[2].clone();
     assert_eq!(apply_to_like(&mut items, 0, &before, &[0, 1, 2]), 1);
     let CoverKind::Text { color, fx, text, size_pt, .. } = &items[1].kind else { panic!() };
-    assert_eq!((*color, fx.bold, items[1].rot), ([0, 0, 255], true, 90));
+    assert_eq!((*color, fx.bold, items[1].rot), ([0, 0, 255], true, 90.0));
     // sa taille de texte n'a pas ete touchee (seuls les reglages changes passent), ni son texte ni sa position
     assert_eq!((text.as_str(), *size_pt, items[1].y), ("Sous-titre", 18.0, 40.0));
     assert_eq!(items[2], img);

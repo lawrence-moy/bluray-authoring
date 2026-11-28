@@ -42,18 +42,22 @@ fn layout_and_geometry() {
 fn items_to_pixels() {
     let mut c = Cover::default();
     c.items.push(CoverItem::text("TITRE", 143.0, 10.0, 129.0, 30.0, 36.0));
-    let mut spine = CoverItem::text("Tranche", 129.0, 0.0, 14.0, 148.0, 18.0);
-    spine.rot = 90;
+    // texte de la tranche : cadre a plat couche (148 x 14 mm), tourne d'un quart de tour autour de son centre
+    let mut spine = CoverItem::text("Tranche", 129.0 + 7.0 - 74.0, 74.0 - 7.0, 148.0, 14.0, 18.0);
+    spine.rot = 90.0;
     c.items.push(spine);
     c.items.push(CoverItem::text("", 0.0, 0.0, 10.0, 10.0, 12.0)); // texte vide : ignore
     c.items.push(CoverItem::image("img/logo.png", -3.0, -3.0, 20.0, 20.0));
     let l = c.layout(300, Path::new("/proj"));
     assert_eq!(l.items.len(), 3);
     let (d, rot) = &l.items[0];
-    assert_eq!(*rot, 0);
+    assert!(!rot.is_rotated());
     // 143 mm + fond perdu 3 mm a 300 dpi ; 36 pt = 150 px
     match d { CoverDecor::Text { x, w, size, .. } => assert_eq!((*x, *w, *size), (1724, 1524, 150)), _ => panic!() }
-    assert_eq!(l.items[1].1, 90);
+    assert_eq!(l.items[1].1.deg, 90.0);
+    // pivot : centre du cadre (milieu de la tranche), en pixels de la feuille
+    let f = 300.0 / 25.4;
+    assert!((l.items[1].1.cx - (3.0 + 136.0) * f).abs() <= 1.0 && (l.items[1].1.cy - (3.0 + 74.0) * f).abs() <= 1.0);
     match &l.items[2].0 { CoverDecor::Image { path, x, .. } => { assert_eq!(*x, 0); assert!(path.ends_with("img/logo.png") && path.starts_with("/proj")); } _ => panic!() }
 }
 
@@ -66,7 +70,7 @@ fn json_roundtrip_in_project() {
     c.colors[2] = [200, 10, 30];
     c.bg_image = "fond.png".into();
     let mut t = CoverItem::text("Mon film\nsuite", 140.0, 20.0, 100.0, 40.0, 30.0);
-    t.rot = 270;
+    t.rot = -90.0;
     t.name = "Titre".into();
     c.items.push(t);
     c.items.push(CoverItem::image("a.png", 1.5, 2.25, 30.0, 40.0));
@@ -308,7 +312,7 @@ fn line_endpoints() {
     let c3 = Cover::from_value(c.to_value().as_ref()).unwrap();
     assert_eq!(c3.items[1].h, 0.0);
     let lay = c3.layout(96, std::path::Path::new("."));
-    assert!(lay.items.iter().any(|(d, rot)| matches!(d, CoverDecor::Shape { h: 0, .. }) && *rot == 0));
+    assert!(lay.items.iter().any(|(d, rot)| matches!(d, CoverDecor::Shape { h: 0, .. }) && !rot.is_rotated()));
 }
 
 #[test]
@@ -404,7 +408,7 @@ fn info_table_round_trips_and_lays_out() {
     use bdauthor_core::cover::{info_key, InfoField, InfoTable, CoverDecor, INFO_COUNT_KEY};
     let mut c = Cover::default();
     let t = InfoTable { videos: vec![1], fields: vec![InfoField::Duration, InfoField::Languages], header: true, transpose: false, header_fill: Some([10, 20, 30]), grid: None, ..InfoTable::default() };
-    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t.clone() }, x: 10.0, y: 20.0, w: 80.0, h: 20.0, rot: 0, name: String::new(), layer: 0 });
+    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t.clone() }, x: 10.0, y: 20.0, w: 80.0, h: 20.0, rot: 0.0, name: String::new(), layer: 0 });
     let v = c.to_value().unwrap();
     let back = Cover::from_value(Some(&v)).unwrap();
     assert_eq!(back.items[0].kind, CoverKind::InfoTable { table: t });
@@ -423,7 +427,7 @@ fn info_table_round_trips_and_lays_out() {
     // les cases restent dans le cadre de l'element
     let (x0, y0) = (((3.0 + 10.0) / 25.4 * 300.0) as i32, ((3.0 + 20.0) / 25.4 * 300.0) as i32);
     for (d, rot) in &lay.items {
-        assert_eq!(*rot, 0);
+        assert!(!rot.is_rotated());
         let (x, y, w, h) = d.rect();
         assert!(x >= x0 - 1 && y >= y0 - 1 && x + w <= x0 + 946 + 2 && y + h <= y0 + 237 + 2, "{:?}", d.rect());
     }
@@ -441,12 +445,14 @@ fn info_table_transposed_with_grid() {
     assert_eq!(cells.len(), 2);
     assert_eq!(cells[0], vec![("format".to_string(), true), ("HD 1080p · 16/9".to_string(), false)]);
     let mut c = Cover::default();
-    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t }, x: 0.0, y: 0.0, w: 60.0, h: 12.0, rot: 90, name: String::new(), layer: 0 });
+    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t }, x: 0.0, y: 0.0, w: 60.0, h: 12.0, rot: 90.0, name: String::new(), layer: 0 });
     let lay = c.layout_with(150, std::path::Path::new("."), &vars);
-    // grille : 3 traits horizontaux et 3 verticaux (2 lignes, 2 colonnes) ; le tableau reste a l'horizontale
+    // grille : 3 traits horizontaux et 3 verticaux (2 lignes, 2 colonnes) ; les cases sont posees a plat et tournent ensemble
+    // autour du centre du tableau
     let lines = lay.items.iter().filter(|(d, _)| matches!(d, CoverDecor::Shape { shape: ShapeKind::Line, .. })).count();
     assert_eq!(lines, 6);
-    assert!(lay.items.iter().all(|(_, r)| *r == 0));
+    let f = 150.0 / 25.4;
+    assert!(lay.items.iter().all(|(_, r)| r.deg == 90.0 && (r.cx - (3.0 + 30.0) * f).abs() <= 1.0 && (r.cy - (3.0 + 6.0) * f).abs() <= 1.0));
     // sans video : rien
     let mut none = vars.clone();
     none.insert(INFO_COUNT_KEY.to_string(), "0".to_string());
@@ -485,7 +491,7 @@ fn info_table_videos_follow_swaps_and_removals() {
     use bdauthor_core::cover::InfoTable;
     let mut m = ProjectModel::default();
     for f in ["a.mkv", "b.mkv", "c.mkv"] { m.videos.push(bdauthor_core::model::VideoEntry::new(f)); }
-    m.cover.items.push(CoverItem { kind: CoverKind::InfoTable { table: InfoTable { videos: vec![0, 2], ..InfoTable::default() } }, x: 0.0, y: 0.0, w: 50.0, h: 10.0, rot: 0, name: String::new(), layer: 0 });
+    m.cover.items.push(CoverItem { kind: CoverKind::InfoTable { table: InfoTable { videos: vec![0, 2], ..InfoTable::default() } }, x: 0.0, y: 0.0, w: 50.0, h: 10.0, rot: 0.0, name: String::new(), layer: 0 });
     let vids = |m: &ProjectModel| match &m.cover.items[0].kind { CoverKind::InfoTable { table } => table.videos.clone(), _ => unreachable!() };
     m.swap_videos(0, 1);
     assert_eq!(vids(&m), vec![1, 2]);
@@ -498,7 +504,7 @@ fn info_table_body_background_is_separate_from_headings() {
     use bdauthor_core::cover::{info_key, InfoField, InfoTable, CoverDecor, INFO_COUNT_KEY};
     let t = InfoTable { fields: vec![InfoField::Duration], header_fill: Some([1, 2, 3]), fill: Some([200, 100, 50]), grid: None, ..InfoTable::default() };
     let mut c = Cover::default();
-    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t.clone() }, x: 0.0, y: 0.0, w: 40.0, h: 30.0, rot: 0, name: String::new(), layer: 0 });
+    c.items.push(CoverItem { kind: CoverKind::InfoTable { table: t.clone() }, x: 0.0, y: 0.0, w: 40.0, h: 30.0, rot: 0.0, name: String::new(), layer: 0 });
     let back = Cover::from_value(Some(&c.to_value().unwrap())).unwrap();
     assert_eq!(back.items[0].kind, CoverKind::InfoTable { table: t });
     let mut vars = std::collections::BTreeMap::new();
@@ -560,7 +566,7 @@ fn justify_option_is_saved_and_reaches_the_layout() {
 fn barcode_round_trips_and_lays_out() {
     let mut c = Cover::default();
     let spec = BarcodeSpec { kind: BarcodeKind::Ean13, value: "5901234123457".into(), color: [10, 20, 30], background: None, show_text: true, size_pt: 9.0, font: String::new() };
-    c.items.push(CoverItem { kind: CoverKind::Barcode { code: spec.clone() }, x: 10.0, y: 10.0, w: 40.0, h: 20.0, rot: 0, name: String::new(), layer: 0 });
+    c.items.push(CoverItem { kind: CoverKind::Barcode { code: spec.clone() }, x: 10.0, y: 10.0, w: 40.0, h: 20.0, rot: 0.0, name: String::new(), layer: 0 });
     let v = c.to_value().unwrap();
     let json = v.to_pretty();
     assert!(json.contains("\"code_barres\"") && json.contains("\"ean13\""), "{json}");
@@ -668,18 +674,19 @@ fn text_background_is_drawn_under_the_text() {
     let mut c = Cover::default();
     let mut t = CoverItem::text("Titre", 10.0, 20.0, 80.0, 15.0, 24.0);
     if let CoverKind::Text { fx, .. } = &mut t.kind { fx.bg = Some([20, 40, 200]); fx.bg_radius_mm = 2.0; fx.bg_opacity = 60; }
-    t.rot = 90;
+    t.rot = 90.0;
     c.items.push(t);
     c.items.push(CoverItem::text("Sans fond", 10.0, 50.0, 80.0, 15.0, 24.0));
     let l = c.layout(300, Path::new("."));
     // fond, texte, puis le second texte (sans fond)
     assert_eq!(l.items.len(), 3, "{:?}", l.items.iter().map(|d| d.0.rect()).collect::<Vec<_>>());
     let (CoverDecor::Shape { fill, stroke, radius_px, shape, alpha, .. }, rot) = &l.items[0] else { panic!("fond attendu en premier") };
-    assert_eq!((*fill, *stroke, *shape, *rot, *alpha), (Some([20, 40, 200]), None, ShapeKind::Rect, 90, 0.6));
+    assert_eq!((*fill, *stroke, *shape, rot.deg, *alpha), (Some([20, 40, 200]), None, ShapeKind::Rect, 90.0, 0.6));
     assert_eq!(*radius_px, (2.0_f64 / 25.4 * 300.0).round() as i32);
-    assert!(matches!(&l.items[1], (CoverDecor::Text { .. }, 90)));
+    assert!(matches!(&l.items[1], (CoverDecor::Text { .. }, sp) if sp.deg == 90.0));
     assert_eq!(l.items[0].0.rect(), l.items[1].0.rect(), "meme cadre");
-    assert!(matches!(&l.items[2], (CoverDecor::Text { .. }, 0)));
+    assert_eq!(l.items[0].1, l.items[1].1, "meme rotation, meme pivot");
+    assert!(matches!(&l.items[2], (CoverDecor::Text { .. }, sp) if !sp.is_rotated()));
     // enregistre seulement s'il est choisi, et relu
     let v = c.to_value().unwrap().to_pretty();
     assert!(v.contains("\"background\": \"#1428c8\"") && v.contains("\"background_radius_mm\": 2") && v.contains("\"background_opacity\": 60"), "{v}");

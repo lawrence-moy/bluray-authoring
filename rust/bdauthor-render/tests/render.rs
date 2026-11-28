@@ -261,3 +261,37 @@ fn profile_sheet_region() {
         println!("zone {w}x{h} a {dpi} dpi : {:?}", t.elapsed());
     }
 }
+
+#[test]
+fn rotated_items_are_drawn_turned() {
+    use bdauthor_core::cover::{Cover, CoverItem, ShapeKind};
+    use bdauthor_core::design::{Item, PageDesign, Paint};
+    use bdauthor_core::project::{Decor, Renderer};
+    let Ok(r) = FontRenderer::new() else { return };
+    let white = |p: [u8; 4]| p[0] > 240 && p[1] > 240 && p[2] > 240;
+    // fond de menu : bandeau blanc 300 x 20 centre en (480, 270), tourne d'un quart de tour (debout)
+    let size = (960, 540);
+    let bar = Decor::Shape { shape: ShapeKind::Rect, x: 330, y: 260, w: 300, h: 20, paint: Paint::new(ShapeKind::Rect) }.rotated(90.0);
+    assert_eq!(bar.rect(), (470, 120, 20, 300));
+    let bg = r.compose_background(None, size, &[bar]).unwrap();
+    assert!(white(bg.pixel(480, 150)) && white(bg.pixel(480, 400)), "le bandeau est debout");
+    assert!(!white(bg.pixel(360, 270)) && !white(bg.pixel(600, 270)), "plus a l'horizontale");
+    // apercu de l'editeur : meme dessin
+    let mut it = Item::shape(ShapeKind::Rect, 660, 520, 600, 40);
+    it.rot = 90.0;
+    let d = PageDesign { items: vec![it], ..Default::default() };
+    let p = r.render_page_preview(&d, 0, 1, &[], None, size, std::path::Path::new("."), &Default::default(), None, false);
+    assert!(white(p.pixel(480, 150)) && white(p.pixel(480, 400)) && !white(p.pixel(360, 270)));
+    // jaquette : rectangle blanc tourne de 45 degres ; son centre est blanc, les coins de son cadre a plat ne le sont plus
+    let mut c = Cover::default();
+    c.colors = [[0, 0, 0]; 3];
+    let mut t = CoverItem::shape(ShapeKind::Rect, 40.0, 40.0, 60.0, 10.0);
+    t.rot = 45.0;
+    c.items.push(t);
+    let img = r.render_sheet(&c, 100, std::path::Path::new("."), &Default::default()).unwrap();
+    let px = |mm: f64| ((mm + 3.0) / 25.4 * 100.0).round() as u32;
+    assert!(white(img.pixel(px(70.0), px(45.0))), "centre");
+    assert!(!white(img.pixel(px(41.0), px(41.0))) && !white(img.pixel(px(99.0), px(49.0))), "coins du cadre a plat");
+    // sur la diagonale, a 25 mm du centre
+    assert!(white(img.pixel(px(70.0 + 17.0), px(45.0 + 17.0))));
+}

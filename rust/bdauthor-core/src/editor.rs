@@ -48,7 +48,7 @@ pub fn list_pages(m: &ProjectModel) -> Vec<PageInfo> {
 
 // ------------------------------------------------------------------ souris
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Handle { Body, TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }
+pub enum Handle { Body, TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom, Rotate }
 
 impl Handle {
     /// Bords que la poignee deplace : (gauche, droite, haut, bas).
@@ -58,6 +58,91 @@ impl Handle {
     }
     /// Poignee d'un cote (redimensionnement dans un seul sens).
     pub fn is_side(self) -> bool { matches!(self, Handle::Left | Handle::Right | Handle::Top | Handle::Bottom) }
+}
+
+/// Distance (en rayons de saisie `r`) entre le haut du cadre et la poignee de rotation, placee au-dessus du milieu du bord haut.
+pub const ROTATE_HANDLE_GAP: f32 = 2.2;
+
+/// Un element peut-il tourner ? (pas une ligne : ses extremites suffisent)
+pub fn can_rotate(it: &Item) -> bool { line_ends(it).is_none() }
+
+/// Position (plan) de la poignee de rotation de l'element, `r` etant le rayon de saisie des poignees : au-dessus du milieu du
+/// bord haut (dans le sens de l'element), ou sous le bord bas si elle sortirait de l'ecran.
+pub fn rotate_handle(it: &Item, r: f32) -> (f32, f32) {
+    let f = (it.x as f64, it.y as f64, it.w as f64, it.h as f64);
+    let gap = (ROTATE_HANDLE_GAP * r) as f64;
+    let c = crate::rotate::center(f);
+    let at = |y: f64| crate::rotate::rotate_pt((c.0, y), c, it.angle());
+    let p = at(f.1 - gap);
+    let inside = |p: (f64, f64)| p.0 >= 0.0 && p.1 >= 0.0 && p.0 <= PLANE.0 as f64 && p.1 <= PLANE.1 as f64;
+    let p = if inside(p) { p } else { let q = at(f.1 + f.3 + gap); if inside(q) { q } else { p } };
+    (p.0 as f32, p.1 as f32)
+}
+
+/// Pied de la poignee de rotation : milieu du bord (haut ou bas) le plus proche d'elle, en unites du plan.
+pub fn rotate_handle_base(it: &Item, r: f32) -> (f32, f32) {
+    let h = rotate_handle(it, r);
+    let (a, b) = (item_point(it, 0.5, 0.0), item_point(it, 0.5, 1.0));
+    if (h.0 - a.0).hypot(h.1 - a.1) <= (h.0 - b.0).hypot(h.1 - b.1) { a } else { b }
+}
+
+/// Coins du cadre tourne de l'element (haut gauche, haut droit, bas droit, bas gauche), en unites du plan.
+pub fn item_corners(it: &Item) -> [(f32, f32); 4] {
+    crate::rotate::corners((it.x as f64, it.y as f64, it.w as f64, it.h as f64), it.angle()).map(|(x, y)| (x as f32, y as f32))
+}
+
+/// Point (u, v) du cadre a plat (fractions 0..1) une fois l'element tourne, en unites du plan.
+pub fn item_point(it: &Item, u: f32, v: f32) -> (f32, f32) {
+    let p = crate::rotate::frame_point((it.x as f64, it.y as f64, it.w as f64, it.h as f64), it.angle(), u as f64, v as f64);
+    (p.0 as f32, p.1 as f32)
+}
+
+/// Le point (x, y) du plan dans le repere a plat de l'element (identique s'il n'est pas tourne).
+fn local_pt(it: &Item, x: f32, y: f32) -> (f32, f32) {
+    if !it.is_rotated() { return (x, y); }
+    let p = crate::rotate::to_local((x as f64, y as f64), (it.x as f64, it.y as f64, it.w as f64, it.h as f64), it.angle());
+    (p.0 as f32, p.1 as f32)
+}
+
+/// Rectangle d'un element tourne apres un glissement de (dx, dy) unites du plan sur la poignee `handle` depuis `orig` :
+/// deplacement (son rectangle englobant reste dans l'ecran, aimante sur la grille `grid`), ou redimensionnement dans les axes de
+/// l'element, le bord ou le coin oppose restant fixe a l'ecran (`ratio` : coin en gardant les proportions). Taille minimale `min`.
+pub fn dragged_rotated(orig: &Item, handle: Handle, dx: f32, dy: f32, grid: i32, min: i32, ratio: bool) -> (i32, i32, i32, i32) {
+    let (ox, oy, ow, oh) = (orig.x, orig.y, orig.w, orig.h);
+    if handle == Handle::Body {
+        let (bx, by, bw, bh) = orig.bbox();
+        let nx = snap(bx as f32 + dx, grid).clamp(0.min(PLANE.0 - bw), (PLANE.0 - bw).max(0));
+        let ny = snap(by as f32 + dy, grid).clamp(0.min(PLANE.1 - bh), (PLANE.1 - bh).max(0));
+        return (ox + nx - bx, oy + ny - by, ow, oh);
+    }
+    if handle == Handle::Rotate { return (ox, oy, ow, oh); }
+    let (ldx, ldy) = crate::rotate::to_local_vec((dx as f64, dy as f64), orig.angle());
+    let (ml, mr, mt, mb) = handle.edges();
+    let (mut l, mut t, mut r, mut b) = (ox as f64, oy as f64, (ox + ow) as f64, (oy + oh) as f64);
+    let m = min as f64;
+    if ml { l = (l + ldx).min(r - m); }
+    if mr { r = (r + ldx).max(l + m); }
+    if mt { t = (t + ldy).min(b - m); }
+    if mb { b = (b + ldy).max(t + m); }
+    if ratio && !handle.is_side() && ow > 0 && oh > 0 {
+        let s = ((r - l) / ow as f64).max((b - t) / oh as f64).max(m / ow as f64).max(m / oh as f64);
+        let (nw, nh) = (ow as f64 * s, oh as f64 * s);
+        if ml { l = r - nw } else { r = l + nw }
+        if mt { t = b - nh } else { b = t + nh }
+    }
+    let f = (ox as f64, oy as f64, ow as f64, oh as f64);
+    let p = crate::rotate::place_local(f, orig.angle(), (l, t, r - l, b - t));
+    (p.0.round() as i32, p.1.round() as i32, p.2.round() as i32, p.3.round() as i32)
+}
+
+/// Decale l'element pour que son rectangle englobant (cadre tourne) reste dans l'ecran ; rend vrai s'il a bouge.
+pub fn keep_in_plane(it: &mut Item) -> bool {
+    let (bx, by, bw, bh) = it.bbox();
+    let nx = bx.clamp(0.min(PLANE.0 - bw), (PLANE.0 - bw).max(0));
+    let ny = by.clamp(0.min(PLANE.1 - bh), (PLANE.1 - bh).max(0));
+    it.x += nx - bx;
+    it.y += ny - by;
+    (nx, ny) != (bx, by)
 }
 
 /// Bords (gauche, haut, droite, bas) sur lesquels sont placees les poignees d'un element : ceux de l'element, ramenes a au
@@ -83,7 +168,12 @@ pub fn hit_test_where(items: &[Item], x: f32, y: f32, selected: Option<usize>, r
                 if (x - p.0 as f32).abs() <= r && (y - p.1 as f32).abs() <= r { return Some((i, h)); }
             }
         } else {
-        let (l, t, rr, b) = handle_edges(it, r * 0.5);
+        // poignee de rotation, au-dessus du milieu du bord haut (dans le sens de l'element)
+        let (rx, ry) = rotate_handle(it, r);
+        if (x - rx).hypot(y - ry) <= r { return Some((i, Handle::Rotate)); }
+        // element tourne : poignees sur son cadre (sans les ramener dans l'ecran), test dans son repere
+        let (l, t, rr, b) = if it.is_rotated() { (it.x as f32, it.y as f32, (it.x + it.w) as f32, (it.y + it.h) as f32) } else { handle_edges(it, r * 0.5) };
+        let (x, y) = local_pt(it, x, y);
         for (hx, hy, h) in [(l, t, Handle::TopLeft), (rr, t, Handle::TopRight), (l, b, Handle::BottomLeft), (rr, b, Handle::BottomRight)] {
             if (x - hx).abs() <= r && (y - hy).abs() <= r { return Some((i, h)); }
         }
@@ -101,6 +191,7 @@ pub fn hit_test_where(items: &[Item], x: f32, y: f32, selected: Option<usize>, r
             return usable(*i) && seg_dist((x, y), a, z) <= (paint.stroke_px as f32 / 2.0 + 6.0).max(r * 0.7);
         }
         let (px, py) = (((12 - it.w).max(0) as f32) / 2.0, ((12 - it.h).max(0) as f32) / 2.0);
+        let (x, y) = local_pt(it, x, y);
         usable(*i) && x >= it.x as f32 - px && x < (it.x + it.w) as f32 + px && y >= it.y as f32 - py && y < (it.y + it.h) as f32 + py
     }).map(|(i, _)| (i, Handle::Body))
 }
@@ -242,8 +333,10 @@ pub fn free_spot(existing: &[(i32, i32, i32, i32)], group: (i32, i32, i32, i32),
 pub fn snap_lines<'a>(others: impl Iterator<Item = &'a Item>) -> (Vec<i32>, Vec<i32>) {
     let (mut xs, mut ys) = (vec![0, PLANE.0 / 2, PLANE.0], vec![0, PLANE.1 / 2, PLANE.1]);
     for it in others {
-        xs.extend([it.x, it.x + it.w / 2, it.x + it.w]);
-        ys.extend([it.y, it.y + it.h / 2, it.y + it.h]);
+        // element tourne : bords et centre du rectangle qui l'englobe
+        let (x, y, w, h) = it.bbox();
+        xs.extend([x, x + w / 2, x + w]);
+        ys.extend([y, y + h / 2, y + h]);
     }
     (xs, ys)
 }
@@ -516,7 +609,9 @@ pub fn sim_buttons(info: &PageInfo, design: &PageDesign, style: &crate::style::B
         let Some(action) = action else { continue };
         let st = it.look.style.as_ref().unwrap_or(style);
         let (mx, my) = st.margins(it.w, it.h);
-        out.push(SimButton { item: idx, rect: (it.x - mx, it.y - my, it.w + 2 * mx, it.h + 2 * my), action, ret, sub: it.sub, neighbors: (0, 0, 0, 0) });
+        // bouton tourne : comme sur le disque, le rectangle qui englobe ses images tournees (halo compris)
+        let rect = crate::rotate::bbox_i((it.x - mx, it.y - my, it.w + 2 * mx, it.h + 2 * my), it.angle());
+        out.push(SimButton { item: idx, rect, action, ret, sub: it.sub, neighbors: (0, 0, 0, 0) });
     }
     let rects: Vec<(i32, i32, i32, i32)> = out.iter().map(|b| b.rect).collect();
     for (b, n) in out.iter_mut().zip(crate::menu::auto_neighbors(&rects)) {
@@ -682,6 +777,19 @@ pub enum ItemAlign {
 /// Aligne les elements `sel` de `items`. Avec au moins deux elements, la reference est leur cadre englobant ; avec un seul, c'est la
 /// page (1920x1080). Les elements restent dans la page. Renvoie vrai si quelque chose a bouge.
 pub fn align_items(items: &mut [crate::design::Item], sel: &[usize], op: ItemAlign) -> bool {
+    // elements tournes : alignes par le rectangle qui les englobe (le cadre suit le meme decalage)
+    if !items.iter().any(|it| it.is_rotated()) { return align_frames(items, sel, op); }
+    let mut boxes: Vec<crate::design::Item> = items.iter().map(|it| { let mut b = it.clone(); (b.x, b.y, b.w, b.h) = it.bbox(); b.rot = 0.0; b }).collect();
+    let moved = align_frames(&mut boxes, sel, op);
+    for (it, b) in items.iter_mut().zip(&boxes) {
+        let (bx, by, _, _) = it.bbox();
+        it.x += b.x - bx;
+        it.y += b.y - by;
+    }
+    moved
+}
+
+fn align_frames(items: &mut [crate::design::Item], sel: &[usize], op: ItemAlign) -> bool {
     let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < items.len()).collect();
     idx.sort_unstable();
     idx.dedup();

@@ -181,6 +181,26 @@ pub(crate) fn help(ui: &mut egui::Ui, text: &str) {
     });
 }
 
+/// Rotation d'un element (editeurs de menu et de jaquette) : angle libre en degres (sens horaire) et raccourcis 0, 90, -90 et
+/// 180 degres. Rend vrai si l'angle a change.
+pub(crate) fn rotation_field(ui: &mut egui::Ui, deg: &mut f64) -> bool {
+    use crate::i18n::tr;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(tr("Rotation"));
+        let mut a = bdauthor_core::rotate::norm(*deg);
+        if ui.add(egui::DragValue::new(&mut a).range(-180.0..=180.0).speed(0.5).max_decimals(2).suffix("°")).on_hover_text(tr("Angle in degrees, clockwise (negative: anticlockwise)")).changed() {
+            *deg = bdauthor_core::rotate::norm(a);
+            changed = true;
+        }
+        for (v, t, tip) in [(0.0, "0°", tr("Horizontal")), (90.0, "90°", tr("Text reading from top to bottom (spine)")), (-90.0, "−90°", tr("Text reading from bottom to top")), (180.0, "180°", tr("Upside down"))] {
+            if ui.selectable_label(bdauthor_core::rotate::norm(*deg) == v, t).on_hover_text(tip).clicked() { *deg = v; changed = true; }
+        }
+        help(ui, tr("The item turns around the centre of its frame. On the sheet or the page: drag the round handle above the frame (Shift: 15° steps; near 0°, 90°, 180° and −90° it snaps, Alt: no snapping)."));
+    });
+    changed
+}
+
 /// Couleur lue dans un texte : `#RGB`, `#RRGGBB`, `#RRGGBBAA` (le `#` est facultatif) ou `r, g, b[, a]` / `rgb(r, g, b)`.
 fn parse_color_text(t: &str) -> Option<[u8; 4]> {
     let t = t.trim().trim_start_matches("rgba(").trim_start_matches("rgb(").trim_end_matches(')').trim();

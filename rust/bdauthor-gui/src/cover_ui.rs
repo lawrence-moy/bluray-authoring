@@ -43,6 +43,14 @@ fn ico(s: &str) -> egui::RichText { egui::RichText::new(s).size(ICON) }
 const HANDLE_PX: f32 = 9.0;
 /// Longueur minimale (pixels) d'un cote pour que sa poignee du milieu soit proposee (sinon elle gene les poignees de coin).
 const EDGE_HANDLE_MIN: f32 = 40.0;
+/// Distance (points ecran) entre le bord du cadre et la poignee de rotation
+const ROTATE_HANDLE_PX: f32 = 24.0;
+
+/// Angle effectif d'un element (0 pour une ligne, qui ne tourne pas).
+fn item_angle(it: &CoverItem) -> f64 { if it.line_ends().is_some() { 0.0 } else { bdauthor_core::rotate::norm(it.rot) } }
+
+/// Rectangle (mm) qui englobe l'element une fois tourne.
+fn item_bbox(it: &CoverItem) -> (f64, f64, f64, f64) { bdauthor_core::rotate::bbox((it.x, it.y, it.w, it.h), item_angle(it)) }
 /// Epaisseur des regles (pixels) : largeur de celle de gauche, hauteur de celle du haut.
 const RULER_W: f32 = 30.0;
 const RULER_H: f32 = 18.0;
@@ -101,12 +109,15 @@ fn draw_ruler(p: &egui::Painter, area: Rect, horizontal: bool, origin: f32, ppmm
     if horizontal { p.line_segment([area.left_bottom(), area.right_bottom()], edge); } else { p.line_segment([area.right_top(), area.right_bottom()], edge); }
 }
 
-/// Deplacement ou redimensionnement a la souris en cours : `handle` 0 = deplacer, 1..4 = coins haut gauche, haut droit, bas gauche, bas droit, 5 et 6 = bouts d'une ligne, 7..10 = bords gauche, droit, haut, bas (un seul axe).
+/// Deplacement ou redimensionnement a la souris en cours : `handle` 0 = deplacer, 1..4 = coins haut gauche, haut droit, bas gauche, bas droit, 5 et 6 = bouts d'une ligne, 7..10 = bords gauche, droit, haut, bas (un seul axe), 11 = rotation.
+/// Les coins et les bords sont ceux du cadre a plat de l'element (tournes avec lui).
 #[derive(Clone)]
 pub(crate) struct CoverDrag {
     item: usize,
     handle: u8,
     orig: (f64, f64, f64, f64),
+    /// angle de l'element au debut du glissement
+    rot0: f64,
     start: (f64, f64),
     /// deplacement d'un groupe : tous les elements deplaces avec leur rectangle d'origine
     group: Vec<(usize, (f64, f64, f64, f64))>,
@@ -900,7 +911,7 @@ impl App {
             if ui.add_enabled(!self.model.videos.is_empty(), egui::Button::new(tr("+ Info table"))).on_hover_text(tr("Table of the videos' information: duration, languages, subtitles, format, sound")).clicked() {
                 let w = (tw * 0.4).min(110.0);
                 let h = (8.0 * (self.model.videos.len() as f64 + 1.0)).clamp(12.0, 60.0);
-                let mut it = CoverItem { kind: CoverKind::InfoTable { table: InfoTable::default() }, x: 8.0, y: (th - h - 10.0).max(0.0), w, h, rot: 0, name: String::new(), layer: active };
+                let mut it = CoverItem { kind: CoverKind::InfoTable { table: InfoTable::default() }, x: 8.0, y: (th - h - 10.0).max(0.0), w, h, rot: 0.0, name: String::new(), layer: active };
                 it.layer = active;
                 doc.items_mut().push(it);
                 self.cover_select_only(Some(doc.items().len() - 1));
@@ -908,7 +919,7 @@ impl App {
             }
             if ui.button(tr("+ Barcode")).on_hover_text(tr("Barcode (Code 128, EAN-13, EAN-8 or UPC-A), drawn as vector bars")).clicked() {
                 let w = (tw * 0.3).min(60.0);
-                let mut it = CoverItem { kind: CoverKind::Barcode { code: Default::default() }, x: (tw - w) / 2.0, y: (th * 0.7).min((th - 20.0).max(0.0)), w, h: w * 0.5, rot: 0, name: String::new(), layer: active };
+                let mut it = CoverItem { kind: CoverKind::Barcode { code: Default::default() }, x: (tw - w) / 2.0, y: (th * 0.7).min((th - 20.0).max(0.0)), w, h: w * 0.5, rot: 0.0, name: String::new(), layer: active };
                 it.layer = active;
                 doc.items_mut().push(it);
                 self.cover_select_only(Some(doc.items().len() - 1));
@@ -1412,21 +1423,22 @@ impl App {
             ui.label(tr("Height")); changed |= ui.add(egui::DragValue::new(&mut it.h).range(1.0..=3.0 * sh).speed(0.5).suffix(" mm")).changed();
             ui.end_row();
         });
-        // un tableau reste a l'horizontale
         let is_table = matches!(it.kind, CoverKind::InfoTable { .. } | CoverKind::Barcode { .. });
-        if !is_table { ui.horizontal(|ui| {
-            ui.label(tr("Rotation"));
-            for (r, t) in [(0u16, "0°"), (90, "90°"), (270, "270°")] {
-                if ui.selectable_label(it.rot == r, t).on_hover_text(if r == 0 { tr("Horizontal") } else if r == 90 { tr("Text reading from top to bottom (spine)") } else { tr("Text reading from bottom to top") }).clicked() { it.rot = r; changed = true; }
-            }
-        }); }
+        changed |= crate::rotation_field(ui, &mut it.rot);
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Place on"));
             for (name, z) in &zones {
                 if ui.button(zone_label(*name)).clicked() {
                     let m = match *name { "la tranche" | "la tranche gauche" | "la tranche droite" => 1.0, "le disque" => 0.0, "le haut" | "le bas" => 2.0, _ => 8.0 };
                     (it.x, it.y, it.w, it.h) = (z.0 + m, z.1 + m, (z.2 - 2.0 * m).max(1.0), (z.3 - 2.0 * m).max(1.0));
-                    if matches!(*name, "la tranche" | "la tranche gauche" | "la tranche droite") && !is_table { it.rot = 90; }
+                    if matches!(*name, "la tranche" | "la tranche gauche" | "la tranche droite") && !is_table && !bdauthor_core::rotate::is_rotated(it.rot) { it.rot = 90.0; }
+                    // element tourne plutot debout (entre 45 et 135 degres) : son cadre a plat est couche, pour remplir la zone
+                    let a = bdauthor_core::rotate::norm(it.rot).to_radians();
+                    if a.sin().abs() > a.cos().abs() {
+                        let (cx, cy) = (it.x + it.w / 2.0, it.y + it.h / 2.0);
+                        (it.w, it.h) = (it.h, it.w);
+                        (it.x, it.y) = (cx - it.w / 2.0, cy - it.h / 2.0);
+                    }
                     changed = true;
                 }
             }
@@ -1653,6 +1665,28 @@ impl App {
         let origin = rect.min;
         let to_screen = |x: f64, y: f64| pos2(origin.x + (x as f32 + bleed) * k, origin.y + (y as f32 + bleed) * k);
         let to_mm = |p: egui::Pos2| (((p.x - origin.x) / k - bleed) as f64, ((p.y - origin.y) / k - bleed) as f64);
+        // cadre tourne d'un element a l'ecran : coins haut gauche, haut droit, bas droit, bas gauche
+        let quad = |it: &CoverItem| -> [egui::Pos2; 4] {
+            bdauthor_core::rotate::corners((it.x, it.y, it.w, it.h), item_angle(it)).map(|(x, y)| to_screen(x, y))
+        };
+        // point (u, v) du cadre a plat (fractions), une fois tourne, a l'ecran
+        let spot = |it: &CoverItem, u: f64, v: f64| { let (x, y) = bdauthor_core::rotate::frame_point((it.x, it.y, it.w, it.h), item_angle(it), u, v); to_screen(x, y) };
+        // poignees de redimensionnement (numero, position ecran) : coins, puis milieux des bords assez longs a l'ecran
+        let handle_spots = |it: &CoverItem| -> Vec<(u8, egui::Pos2)> {
+            let mut v = vec![(1u8, spot(it, 0.0, 0.0)), (2, spot(it, 1.0, 0.0)), (3, spot(it, 0.0, 1.0)), (4, spot(it, 1.0, 1.0))];
+            if it.h as f32 * k >= EDGE_HANDLE_MIN { v.extend([(7u8, spot(it, 0.0, 0.5)), (8, spot(it, 1.0, 0.5))]); }
+            if it.w as f32 * k >= EDGE_HANDLE_MIN { v.extend([(9u8, spot(it, 0.5, 0.0)), (10, spot(it, 0.5, 1.0))]); }
+            v
+        };
+        // poignee de rotation (et pied de sa tige) : au-dessus du milieu du bord haut dans le sens de l'element, ou sous le bord bas
+        // si elle sortirait de la vue
+        let rot_handle = |it: &CoverItem| -> (egui::Pos2, egui::Pos2) {
+            let c = spot(it, 0.5, 0.5);
+            let out = |b: egui::Pos2| { let d = b - c; let n = if d.length() > 0.5 { d.normalized() } else { vec2(0.0, -1.0) }; b + n * ROTATE_HANDLE_PX };
+            let (top, bot) = (spot(it, 0.5, 0.0), spot(it, 0.5, 1.0));
+            let h = out(top);
+            if viewport.contains(h) { (h, top) } else { (out(bot), bot) }
+        };
         // reperes : feuille rognee, pliages, cercles
         let gc = self.cfg.cover_guide;
         let guide = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(gc[0], gc[1], gc[2], gc[3]));
@@ -1679,7 +1713,7 @@ impl App {
             let left = Rect::from_min_max(pos2(full.min.x, viewport.min.y), pos2(viewport.min.x, viewport.max.y));
             let band = if selection.is_empty() { None } else {
                 let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-                for &i in &selection { let it = &doc.items()[i]; x0 = x0.min(it.x); y0 = y0.min(it.y); x1 = x1.max(it.x + it.w); y1 = y1.max(it.y + it.h); }
+                for &i in &selection { let (bx, by, bw, bh) = item_bbox(&doc.items()[i]); x0 = x0.min(bx); y0 = y0.min(by); x1 = x1.max(bx + bw); y1 = y1.max(by + bh); }
                 Some((to_screen(x0, y0), to_screen(x1, y1)))
             };
             draw_ruler(&full_painter, top, true, origin.x + bleed * k, k, self.cover_inch, hover_vp.map(|p| p.x), band.map(|b| (b.0.x, b.1.x)));
@@ -1693,24 +1727,24 @@ impl App {
         // cadres des elements : poignees pour un element seul, tirets pour une selection multiple ; une ligne n'a que ses deux extremites
         for (i, it) in doc.items().iter().enumerate() {
             if !layer_state(&layers, it.layer).0 { continue; }
-            let r = Rect::from_min_max(to_screen(it.x, it.y), to_screen(it.x + it.w, it.y + it.h));
             let pts: Vec<egui::Pos2> = match it.line_ends() {
                 Some((a, b)) => vec![to_screen(a.0, a.1), to_screen(b.0, b.1)],
-                None => vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()],
+                None => { let q = quad(it); vec![q[0], q[1], q[2], q[3], q[0]] }
             };
             let is_line = pts.len() == 2;
             if sel == Some(i) {
                 if is_line {
                     painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.0_f32, Color32::from_black_alpha(170))));
                 } else {
-                    painter.rect_stroke(r, 0.0, Stroke::new(2.5_f32, Color32::WHITE));
+                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.5_f32, Color32::WHITE)));
+                    // poignee de rotation : un rond relie au milieu du bord le plus proche
+                    let (hc, base) = rot_handle(it);
+                    painter.line_segment([base, hc], Stroke::new(3.0_f32, Color32::from_black_alpha(150)));
+                    painter.line_segment([base, hc], Stroke::new(1.5_f32, Color32::WHITE));
+                    painter.circle(hc, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
                 }
-                let mut corners: Vec<egui::Pos2> = if is_line { pts.clone() } else { vec![r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] };
-                // poignees du milieu des bords : redimensionnement pur, horizontal ou vertical (si le cote est assez long)
-                if !is_line {
-                    if r.height() >= EDGE_HANDLE_MIN { corners.extend([r.left_center(), r.right_center()]); }
-                    if r.width() >= EDGE_HANDLE_MIN { corners.extend([r.center_top(), r.center_bottom()]); }
-                }
+                // coins, puis milieux des bords : redimensionnement pur dans un axe de l'element (si le cote est assez long)
+                let corners: Vec<egui::Pos2> = if is_line { pts.clone() } else { handle_spots(it).into_iter().map(|(_, c)| c).collect() };
                 for c in corners {
                     painter.rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, Color32::WHITE);
                     painter.rect_stroke(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, Stroke::new(1.0_f32, Color32::BLACK));
@@ -1719,29 +1753,18 @@ impl App {
                 // selection multiple : meme rendu que l'editeur de menu (fond sombre + tirets clairs, visible sur tout decor)
                 painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(170))));
                 painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0_f32, Color32::WHITE), 7.0, 5.0));
-            } else if is_line {
-                painter.add(egui::Shape::line(pts, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 190, 255, 110))));
             } else {
-                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 190, 255, 110)));
+                painter.add(egui::Shape::line(pts, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 190, 255, 110))));
             }
         }
-        // poignee de coin sous le pointeur de l'element selectionne (1..4), 0 sinon
+        // poignee sous le pointeur de l'element selectionne (coins 1..4, bords 7..10, rotation 11), 0 sinon
         let handle_at = |p: egui::Pos2, it: &CoverItem| -> u8 {
             if let Some((a, b)) = it.line_ends() {
                 let (sa, sb) = (to_screen(a.0, a.1), to_screen(b.0, b.1));
                 return if sa.distance(p) <= HANDLE_PX { 5 } else if sb.distance(p) <= HANDLE_PX { 6 } else { 0 };
             }
-            let r = Rect::from_min_max(to_screen(it.x, it.y), to_screen(it.x + it.w, it.y + it.h));
-            for (h, c) in [(1u8, r.left_top()), (2, r.right_top()), (3, r.left_bottom()), (4, r.right_bottom())] {
-                if c.distance(p) <= HANDLE_PX { return h; }
-            }
-            if r.height() >= EDGE_HANDLE_MIN {
-                for (h, c) in [(7u8, r.left_center()), (8, r.right_center())] { if c.distance(p) <= HANDLE_PX { return h; } }
-            }
-            if r.width() >= EDGE_HANDLE_MIN {
-                for (h, c) in [(9u8, r.center_top()), (10, r.center_bottom())] { if c.distance(p) <= HANDLE_PX { return h; } }
-            }
-            0
+            if rot_handle(it).0.distance(p) <= HANDLE_PX { return 11; }
+            handle_spots(it).into_iter().find(|(_, c)| c.distance(p) <= HANDLE_PX).map_or(0, |(h, _)| h)
         };
         let hit = |p: egui::Pos2, items: &[CoverItem]| -> Option<usize> {
             if !viewport.contains(p) { return None; }
@@ -1754,12 +1777,14 @@ impl App {
                         let sw = match &it.kind { CoverKind::Shape { stroke_mm, .. } => *stroke_mm as f32 * k / 2.0, _ => 0.0 };
                         seg_dist(p, to_screen(a.0, a.1), to_screen(b.0, b.1)) <= sw.max(6.0)
                     }
-                    None => x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h,
+                    None => bdauthor_core::rotate::contains((it.x, it.y, it.w, it.h), it.rot, (x, y), 0.0),
                 }
             }).max_by_key(|&i| (items[i].layer, i))
         };
         // curseur
-        let icon_of = |h: u8| match h { 7 | 8 => CursorIcon::ResizeHorizontal, 9 | 10 => CursorIcon::ResizeVertical, 1 | 4 => CursorIcon::ResizeNwSe, _ => CursorIcon::ResizeNeSw };
+        // element tourne : les fleches de redimensionnement n'auraient pas le bon sens
+        let tilted_sel = sel.and_then(|i| doc.items().get(i)).is_some_and(|it| bdauthor_core::rotate::is_rotated(it.rot) && it.line_ends().is_none());
+        let icon_of = |h: u8| match h { 11 => CursorIcon::Alias, _ if tilted_sel => CursorIcon::Move, 7 | 8 => CursorIcon::ResizeHorizontal, 9 | 10 => CursorIcon::ResizeVertical, 1 | 4 => CursorIcon::ResizeNwSe, _ => CursorIcon::ResizeNeSw };
         if let Some(d) = &self.cover_drag {
             ctx.set_cursor_icon(if d.handle == 0 { CursorIcon::Grabbing } else if d.handle == 5 || d.handle == 6 { CursorIcon::Crosshair } else { icon_of(d.handle) });
         } else if let Some(p) = hover_vp {
@@ -1777,14 +1802,19 @@ impl App {
             if !ok { self.cover_text_edit = None; }
         }
         let tgeom = self.cover_text_edit.map(|ed| self.sheet_text_geom(&*doc, ed.item, &vars)).unwrap_or_default();
-        let edit_rect = self.cover_text_edit.map(|ed| { let it = &doc.items()[ed.item]; Rect::from_two_pos(to_screen(it.x, it.y), to_screen(it.x + it.w, it.y + it.h)) });
+        // cadre du texte edite (tourne avec lui) : le point ecran est-il dedans (a `pad` points pres) ?
+        let in_edit = |p: egui::Pos2, pad: f32| -> bool {
+            let Some(ed) = self.cover_text_edit else { return false };
+            let it = &doc.items()[ed.item];
+            bdauthor_core::rotate::contains((it.x, it.y, it.w, it.h), it.rot, to_mm(p), (pad / k) as f64)
+        };
         // clic ou glisser dans le cadre du texte edite (hors poignees) : curseur et selection
         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
-        let text_press = match (self.cover_text_edit, edit_rect, press) {
-            (Some(ed), Some(r), Some(p)) => r.expand(2.0).contains(p) && handle_at(p, &doc.items()[ed.item]) == 0,
+        let text_press = match (self.cover_text_edit, press) {
+            (Some(ed), Some(p)) => in_edit(p, 2.0) && handle_at(p, &doc.items()[ed.item]) == 0,
             _ => false,
         };
-        if let (Some(r), Some(p)) = (edit_rect, hover_vp) { if r.contains(p) && self.cover_drag.is_none() { ctx.set_cursor_icon(CursorIcon::Text); } }
+        if let Some(p) = hover_vp { if in_edit(p, 0.0) && self.cover_drag.is_none() { ctx.set_cursor_icon(CursorIcon::Text); } }
         // debut : poignee de l'element selectionne ; sinon element sous la souris (Maj/Ctrl : s'ajoute a la selection) ; sinon rectangle de selection
         if skip_input {
             self.cover_drag = None;
@@ -1830,7 +1860,7 @@ impl App {
                             self.cover_selection(len).into_iter().filter(|&j| usable(&doc.items()[j])).map(|j| { let it = &doc.items()[j]; (j, (it.x, it.y, it.w, it.h)) }).collect()
                         } else { Vec::new() };
                         let it = &doc.items()[i];
-                        self.cover_drag = Some(CoverDrag { item: i, handle: h, orig: (it.x, it.y, it.w, it.h), start: to_mm(p), group, fixed: it.line_ends().map(|(a, b)| if h == 5 { b } else { a }).unwrap_or((0.0, 0.0)) });
+                        self.cover_drag = Some(CoverDrag { item: i, handle: h, orig: (it.x, it.y, it.w, it.h), rot0: it.rot, start: to_mm(p), group, fixed: it.line_ends().map(|(a, b)| if h == 5 { b } else { a }).unwrap_or((0.0, 0.0)) });
                     }
                     None => if viewport.contains(p) {
                         let base = if extend { selection.clone() } else { Vec::new() };
@@ -1882,9 +1912,20 @@ impl App {
         let mut snapped: (Option<f64>, Option<f64>) = (None, None);
         if resp.dragged() && !skip_input {
             if let (Some(d), Some(p)) = (self.cover_drag.clone(), resp.interact_pointer_pos()) {
-                if d.item < len && (d.handle < 5 || d.handle >= 7) {
+                if d.item < len && d.handle == 11 {
+                    // rotation : angle de depart + angle parcouru autour du centre (Maj : pas de 15 degres ; sinon aimantation a 0, 90,
+                    // 180 et -90 degres a 3 degres pres, sauf avec Alt)
+                    use bdauthor_core::rotate as rt;
+                    let c = rt::center(d.orig);
+                    let a = rt::norm(d.rot0 + rt::handle_angle(c, to_mm(p)) - rt::handle_angle(c, d.start));
+                    let a = if ctx.input(|i| i.modifiers.shift) { rt::snap(a, 15.0) } else if !ctx.input(|i| i.modifiers.alt) && (a - rt::snap(a, 90.0)).abs() <= 3.0 { rt::snap(a, 90.0) } else { a };
+                    let it = &mut doc.items_mut()[d.item];
+                    if it.rot != a { it.rot = a; self.cover_changed(); }
+                } else if d.item < len && (d.handle < 5 || d.handle >= 7) {
                     let (mx, my) = to_mm(p);
-                    let (dx, dy) = (mx - d.start.0, my - d.start.1);
+                    // element tourne : le glissement d'une poignee est mesure dans les axes de l'element
+                    let tilted = bdauthor_core::rotate::is_rotated(d.rot0) && d.handle != 0;
+                    let (dx, dy) = bdauthor_core::rotate::to_local_vec((mx - d.start.0, my - d.start.1), if tilted { d.rot0 } else { 0.0 });
                     let (x, y, w, h) = d.orig;
                     let (nx, ny, nw, nh) = match d.handle {
                         0 => (x + dx, y + dy, w, h),
@@ -1904,20 +1945,28 @@ impl App {
                         let (rw, rh) = (w * s, h * s);
                         (if d.handle == 1 || d.handle == 3 { x + w - rw } else { x }, if d.handle == 1 || d.handle == 2 { y + h - rh } else { y }, rw, rh)
                     } else { (nx, ny, nw, nh) };
+                    // element tourne redimensionne : le cadre calcule dans ses axes est replace (le cote oppose reste fixe), sans aimantation
+                    if tilted { (nx, ny, nw, nh) = bdauthor_core::rotate::place_local(d.orig, d.rot0, (nx, ny, nw, nh)); }
+                    // element tourne deplace : c'est son rectangle englobant qui s'aimante et suit la grille
+                    let spin = if d.handle == 0 { d.rot0 } else { 0.0 };
+                    let frame = (nx, ny, nw, nh);
+                    if !tilted { (nx, ny, nw, nh) = bdauthor_core::rotate::bbox(frame, spin); }
+                    let bb0 = (nx, ny);
                     // aimantation (Alt : desactivee) sur les reperes de la feuille et les bords et centres des autres elements
-                    if self.cover_snap && !proportional && !ctx.input(|i| i.modifiers.alt) {
+                    if self.cover_snap && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
                         let (mut xs, mut ys) = doc.snap_lines();
                         for (j, it) in doc.items().iter().enumerate() {
                             if j == d.item || d.group.iter().any(|g| g.0 == j) || !layer_state(&layers, it.layer).0 { continue; }
-                            xs.extend([it.x, it.x + it.w / 2.0, it.x + it.w]);
-                            ys.extend([it.y, it.y + it.h / 2.0, it.y + it.h]);
+                            let (bx, by, bw, bh) = item_bbox(it);
+                            xs.extend([bx, bx + bw / 2.0, bx + bw]);
+                            ys.extend([by, by + bh / 2.0, by + bh]);
                         }
                         let (r2, gx, gy) = bdauthor_core::cover::snap_rect(d.handle, (nx, ny, nw, nh), &xs, &ys, 6.0 / k as f64);
                         (nx, ny, nw, nh) = r2;
                         snapped = (gx, gy);
                     }
                     // grille : les bords deplaces s'alignent sur le pas (sauf sur un axe deja aimante a un repere ; Alt : desactivee)
-                    if self.cover_grid && !proportional && !ctx.input(|i| i.modifiers.alt) {
+                    if self.cover_grid && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
                         let st = self.cover_grid_mm.max(0.1);
                         let g = |v: f64| (v / st).round() * st;
                         let (left, right, top, bottom) = (nx, nx + nw, ny, ny + nh);
@@ -1930,6 +1979,8 @@ impl App {
                             match ey { Edges::Both => ny = g(ny), Edges::Near => { ny = g(top); nh = (bottom - ny).max(MIN_MM); } Edges::Far => { nh = (g(bottom) - ny).max(MIN_MM); } Edges::None => {} }
                         }
                     }
+                    // deplacement d'un element tourne : le cadre suit le decalage de son rectangle englobant
+                    if !tilted && bdauthor_core::rotate::is_rotated(spin) { (nx, ny, nw, nh) = (frame.0 + nx - bb0.0, frame.1 + ny - bb0.1, frame.2, frame.3); }
                     let r = |v: f64| (v * 100.0).round() / 100.0;
                     let items = doc.items_mut();
                     let moved = (items[d.item].x, items[d.item].y, items[d.item].w, items[d.item].h) != (r(nx), r(ny), r(nw), r(nh));
@@ -1961,8 +2012,9 @@ impl App {
                         let (mut xs, mut ys) = doc.snap_lines();
                         for (j, it) in doc.items().iter().enumerate() {
                             if j == d.item || !layer_state(&layers, it.layer).0 { continue; }
-                            xs.extend([it.x, it.x + it.w / 2.0, it.x + it.w]);
-                            ys.extend([it.y, it.y + it.h / 2.0, it.y + it.h]);
+                            let (bx, by, bw, bh) = item_bbox(it);
+                            xs.extend([bx, bx + bw / 2.0, bx + bw]);
+                            ys.extend([by, by + bh / 2.0, by + bh]);
                         }
                         // l'autre extremite compte aussi : lignes parfaitement horizontales ou verticales
                         xs.push(fx);
@@ -1990,7 +2042,8 @@ impl App {
                 let (x0, x1, y0, y1) = (s0.0.min(mx), s0.0.max(mx), s0.1.min(my), s0.1.max(my));
                 let mut v = base;
                 for (j, it) in doc.items().iter().enumerate() {
-                    if usable(it) && it.x < x1 && it.x + it.w > x0 && it.y < y1 && it.y + it.h > y0 && !v.contains(&j) { v.push(j); }
+                    let (bx, by, bw, bh) = item_bbox(it);
+                    if usable(it) && bx < x1 && bx + bw > x0 && by < y1 && by + bh > y0 && !v.contains(&j) { v.push(j); }
                 }
                 match v.last().copied() { Some(last) => self.cover_set_selection(v, last), None => self.cover_select_only(None) }
                 let rc = Rect::from_two_pos(to_screen(x0, y0), to_screen(x1, y1));
@@ -2111,15 +2164,15 @@ impl App {
             if let CoverKind::Text { text, fx, .. } = &mut t.kind { *text = " ".into(); fx.spans.clear(); }
             bdauthor_core::cover::item_decor(&t, bleed, dpi, &base, vars)
         });
-        let Some((d, rot)) = decor else { return SheetTextGeom::default() };
+        let Some((d, spin)) = decor else { return SheetTextGeom::default() };
         let (x, y, w, h) = d.rect();
-        // un texte tourne est mis en page a plat (largeur et hauteur echangees) puis tourne, comme au rendu
-        let flat = if rot == 0 { d.clone().with_rect(0, 0, w, h) } else { d.clone().with_rect(0, 0, h, w) };
+        // un texte tourne est mis en page a plat dans son cadre puis tourne autour de son pivot, comme au rendu
+        let flat = d.clone().with_rect(0, 0, w, h);
         let Some(tc) = r.cover_text_carets(&flat) else { return SheetTextGeom::default() };
-        let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
         let to_mm = |fx: f32, fy: f32| -> (f64, f64) {
-            let (sx, sy) = match rot { 90 => (x + w - fy, y + fx), 270 => (x + fy, y + h - fx), _ => (x + fx, y + fy) };
-            (sx as f64 * 25.4 / dpi as f64 - bleed, sy as f64 * 25.4 / dpi as f64 - bleed)
+            let p = (x as f64 + fx as f64, y as f64 + fy as f64);
+            let (sx, sy) = if spin.is_rotated() { bdauthor_core::rotate::rotate_pt(p, (spin.cx, spin.cy), spin.deg) } else { p };
+            (sx * 25.4 / dpi as f64 - bleed, sy * 25.4 / dpi as f64 - bleed)
         };
         let last = tc.carets.len().saturating_sub(1);
         let carets = (0..sub.disp.len()).map(|r| {
@@ -2138,7 +2191,9 @@ impl App {
     fn cover_text_on_sheet(&mut self, ctx: &egui::Context, resp: &egui::Response, painter: &egui::Painter, doc: &mut dyn SheetDoc, g: &SheetTextGeom, viewport: Rect, to_screen: &dyn Fn(f64, f64) -> egui::Pos2) -> bool {
         let Some(mut ed) = self.cover_text_edit else { return false };
         let it = &mut doc.items_mut()[ed.item];
-        let frame = Rect::from_two_pos(to_screen(it.x, it.y), to_screen(it.x + it.w, it.y + it.h));
+        // cadre du texte a l'ecran (tourne avec lui) et rectangle qui l'englobe
+        let quad = bdauthor_core::rotate::corners((it.x, it.y, it.w, it.h), it.rot).map(|(x, y)| to_screen(x, y));
+        let frame = Rect::from_points(&quad);
         let CoverKind::Text { text, color, fx, size_pt, .. } = &mut it.kind else { return false };
         let mut n = text.chars().count();
         (ed.caret, ed.anchor) = (ed.caret.min(n), ed.anchor.min(n));
@@ -2226,7 +2281,11 @@ impl App {
             let mut prev: Option<SheetCaret> = None;
             for r in sel.start..=sel.end {
                 let Some(c) = g.carets[r] else { continue };
-                if let Some(a) = prev { if a.line == c.line { p.rect_filled(Rect::from_two_pos(to_screen(a.top.0, a.top.1), to_screen(c.bot.0, c.bot.1)), 0.0, Color32::from_rgba_unmultiplied(70, 140, 255, 110)); } }
+                // surlignage : quadrilatere entre deux curseurs de la meme ligne (penche avec le texte tourne)
+                if let Some(a) = prev { if a.line == c.line {
+                    let q = vec![to_screen(a.top.0, a.top.1), to_screen(c.top.0, c.top.1), to_screen(c.bot.0, c.bot.1), to_screen(a.bot.0, a.bot.1)];
+                    p.add(egui::Shape::convex_polygon(q, Color32::from_rgba_unmultiplied(70, 140, 255, 110), Stroke::NONE));
+                } }
                 prev = Some(c);
             }
             if let Some(c) = g.carets[ed.caret] {
@@ -2240,7 +2299,7 @@ impl App {
                 if resp.has_focus() { ctx.request_repaint_after(std::time::Duration::from_millis(300)); }
             }
         }
-        let pts = [frame.left_top(), frame.right_top(), frame.right_bottom(), frame.left_bottom(), frame.left_top()];
+        let pts = [quad[0], quad[1], quad[2], quad[3], quad[0]];
         p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.5_f32, Color32::from_rgb(70, 140, 255)), 5.0, 3.0));
         // barre de mise en forme au-dessus du cadre (en dessous s'il touche le haut de la vue)
         let pos = if frame.min.y - 36.0 >= viewport.min.y { pos2(frame.min.x, frame.min.y - 36.0) } else { pos2(frame.min.x, frame.max.y + 6.0) };

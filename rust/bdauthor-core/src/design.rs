@@ -326,6 +326,9 @@ pub struct Item {
     pub nav: NavLinks,
     /// Nom donne par l'auteur (arbre des elements, choix de navigation) ; vide = nom par defaut.
     pub name: String,
+    /// Rotation libre en degres (sens horaire, dans ]-180, 180]) autour du centre du cadre, qui reste celui de l'element a plat.
+    /// Un bouton tourne occupe sur le disque le rectangle qui l'englobe. Ignoree pour une ligne (ses extremites suffisent).
+    pub rot: f64,
 }
 
 /// Destination d'une fleche de la telecommande depuis un bouton.
@@ -421,11 +424,11 @@ impl Item {
     pub fn fixed_video(&self) -> Option<usize> { if let Kind::Slot { video, .. } = self.kind { video } else { None } }
     /// Vignette d'une video du projet (`start` : instant de depart pour une vignette de chapitre).
     pub fn video_slot(x: i32, y: i32, w: i32, h: i32, thumb_h: i32, video: usize, start: Option<f64>, label: &str) -> Item {
-        Item { x, y, w, h, kind: Kind::Slot { thumb_h, video: Some(video), link: None, start, chapter: None, label: label.into(), thumb_at: None, ret: SlotReturn::Origin }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() }
+        Item { x, y, w, h, kind: Kind::Slot { thumb_h, video: Some(video), link: None, start, chapter: None, label: label.into(), thumb_at: None, ret: SlotReturn::Origin }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 }
     }
     /// « Image de la video » : image de la video `video` a l'instant `at` (secondes).
     pub fn video_frame(x: i32, y: i32, w: i32, h: i32, video: Option<usize>, at: f64) -> Item {
-        Item { x, y, w, h, kind: Kind::Image { path: String::new(), link: None, frame: Some(VideoFrame { video, at, crop: None }) }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() }
+        Item { x, y, w, h, kind: Kind::Image { path: String::new(), link: None, frame: Some(VideoFrame { video, at, crop: None }) }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 }
     }
     /// Instant de depart d'une vignette de chapitre.
     pub fn chapter_start(&self) -> Option<f64> {
@@ -450,6 +453,12 @@ impl Item {
         }
     }
     pub fn is_decor(&self) -> bool { !self.is_button() }
+    /// Element tourne (angle non nul ; une ligne ne tourne jamais) ?
+    pub fn is_rotated(&self) -> bool { crate::rotate::is_rotated(self.rot) && !matches!(self.kind, Kind::Shape { shape: ShapeKind::Line, .. }) }
+    /// Angle effectif (0 pour une ligne).
+    pub fn angle(&self) -> f64 { if self.is_rotated() { crate::rotate::norm(self.rot) } else { 0.0 } }
+    /// Rectangle (x, y, largeur, hauteur) qui englobe l'element une fois tourne (son cadre s'il ne l'est pas).
+    pub fn bbox(&self) -> (i32, i32, i32, i32) { crate::rotate::bbox_i((self.x, self.y, self.w, self.h), self.angle()) }
     /// (x, y, largeur, hauteur) mis a l'echelle `s` (arrondi comme Python).
     pub fn scaled(&self, s: f64) -> (i32, i32, i32, i32) {
         let r = |v: i32| py_round(v as f64 * s) as i32;
@@ -457,13 +466,13 @@ impl Item {
     }
     /// Rectangle ou ligne (voir `Paint::new`) ; une ligne est tracee de son coin haut gauche au coin bas droit du cadre.
     pub fn shape(shape: ShapeKind, x: i32, y: i32, w: i32, h: i32) -> Item {
-        Item { x, y, w, h, kind: Kind::Shape { shape, paint: Paint::new(shape) }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() }
+        Item { x, y, w, h, kind: Kind::Shape { shape, paint: Paint::new(shape) }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 }
     }
     pub fn text(text: &str, x: i32, y: i32, w: i32, h: i32, size: i32) -> Item {
-        Item { x, y, w, h, kind: Kind::Text { text: text.into(), size, color: [255, 255, 255], align: Align::Center, font: String::new(), link: None, deco: TextDeco::default() }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() }
+        Item { x, y, w, h, kind: Kind::Text { text: text.into(), size, color: [255, 255, 255], align: Align::Center, font: String::new(), link: None, deco: TextDeco::default() }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 }
     }
     pub fn nav(action: NavAction, x: i32, y: i32, w: i32, h: i32) -> Item {
-        Item { x, y, w, h, kind: Kind::Nav { action, text: action.default_text().into(), target: if action == NavAction::Goto { Some(Target::Main(0)) } else { None } }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() }
+        Item { x, y, w, h, kind: Kind::Nav { action, text: action.default_text().into(), target: if action == NavAction::Goto { Some(Target::Main(0)) } else { None } }, look: Look::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 }
     }
 }
 
@@ -575,6 +584,9 @@ pub fn nav_applicable(action: NavAction, page: usize, pages: usize) -> bool {
     }
 }
 
+/// Les rectangles (x, y, largeur, hauteur) se recouvrent-ils ?
+fn boxes_meet(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool { a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3 }
+
 pub(crate) const NAV_Y: i32 = 1080 - 60 - 80;
 
 impl PageDesign {
@@ -598,7 +610,7 @@ impl PageDesign {
         let mut out = Vec::new();
         for (ai, (a, ia)) in active.iter().enumerate() {
             for (b, ib) in &active[ai + 1..] {
-                if ia.x < ib.x + ib.w && ib.x < ia.x + ia.w && ia.y < ib.y + ib.h && ib.y < ia.y + ia.h { out.push((*a, *b)); }
+                if boxes_meet(ia.bbox(), ib.bbox()) { out.push((*a, *b)); }
             }
         }
         out
@@ -616,7 +628,7 @@ impl PageDesign {
         for (a, ia) in self.items.iter().enumerate() {
             if !matches!(ia.kind, Kind::Text { .. }) || button(ia) { continue; }
             for (b, ib) in self.items.iter().enumerate() {
-                if a != b && button(ib) && ia.x < ib.x + ib.w && ib.x < ia.x + ia.w && ia.y < ib.y + ib.h && ib.y < ia.y + ia.h { out.push((a, b)); }
+                if a != b && button(ib) && boxes_meet(ia.bbox(), ib.bbox()) { out.push((a, b)); }
             }
         }
         out
@@ -639,7 +651,9 @@ impl PageDesign {
             // une ligne peut etre parfaitement horizontale ou verticale (un cote nul)
             let line = matches!(it.kind, Kind::Shape { shape: ShapeKind::Line, .. });
             if if line { it.w.max(it.h) < 8 || it.w < 0 || it.h < 0 } else { it.w < 8 || it.h < 8 } { p.push(err(trf!("Item {} too small.", k + 1))); }
-            if it.x < 0 || it.y < 0 || it.x + it.w > PLANE.0 || it.y + it.h > PLANE.1 {
+            // element tourne : c'est le rectangle qui l'englobe qui doit tenir dans l'ecran
+            let (bx, by, bw, bh) = it.bbox();
+            if bx < 0 || by < 0 || bx + bw > PLANE.0 || by + bh > PLANE.1 {
                 let m = trf!("Item {} extends beyond the screen.", k + 1);
                 p.push(if it.is_button() { err(m) } else { warn(m) });
             }
@@ -821,6 +835,7 @@ impl PageDesign {
                 }
             }
             put("x", num(it.x)); put("y", num(it.y)); put("w", num(it.w)); put("h", num(it.h));
+            if it.is_rotated() { put("angle", Value::Num(crate::rotate::norm(it.rot))); }
             if let Some(st) = &it.look.style { put("style", st.to_value()); }
             if !it.look.skin.is_empty() { put("state_images", it.look.skin.to_value()); }
             if let Some(s) = &it.look.sounds { put("sounds", s.to_value()); }
@@ -902,7 +917,10 @@ impl PageDesign {
                 sounds: e.get("sounds").map(crate::style::ItemSounds::from_value),
             };
             let layer = e.get("layer").and_then(Value::as_f64).map_or(0, |x| x.max(0.0) as u32);
-            items.push(Item { x: at("x")?, y: at("y")?, w: at("w")?, h: at("h")?, kind, look, layer, sub: SubChoice::from_value(e.get("subtitles")), id: e.get("id").and_then(Value::as_f64).map_or(0, |x| x.max(0.0) as u32), nav: NavLinks::from_value(e.get("navigation")), name: e.get("name").and_then(Value::as_str).unwrap_or("").to_string() });
+            let is_line = matches!(&kind, Kind::Shape { shape: ShapeKind::Line, .. });
+            let rot = if is_line { 0.0 } else { e.get("angle").and_then(Value::as_f64).map_or(0.0, crate::rotate::norm) };
+            items.push(Item { x: at("x")?, y: at("y")?, w: at("w")?, h: at("h")?, kind, look, layer, sub: SubChoice::from_value(e.get("subtitles")), id: e.get("id").and_then(Value::as_f64).map_or(0, |x| x.max(0.0) as u32), nav: NavLinks::from_value(e.get("navigation")), name: e.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                rot });
         }
         let layers = v.get("layers").and_then(Value::as_array).map(|a| a.iter().enumerate().map(|(k, l)| Layer {
             id: l.get("id").and_then(Value::as_f64).map_or(k as u32 + 1, |x| x.max(1.0) as u32),

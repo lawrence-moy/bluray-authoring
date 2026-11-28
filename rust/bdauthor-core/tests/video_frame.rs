@@ -9,7 +9,7 @@ fn frame_of(d: &PageDesign, i: usize) -> Option<VideoFrame> {
 fn json_roundtrip_and_file_images_unchanged() {
     let mut d = PageDesign::default();
     d.items.push(Item::video_frame(100, 100, 480, 270, Some(1), 12.5));
-    d.items.push(Item { x: 0, y: 0, w: 10, h: 10, kind: Kind::Image { path: "logo.png".into(), link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() });
+    d.items.push(Item { x: 0, y: 0, w: 10, h: 10, kind: Kind::Image { path: "logo.png".into(), link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 });
     let v = d.to_value();
     let j = v.to_pretty();
     assert!(j.contains("\"video\": 2") && j.contains("\"time_s\": 12.5") && j.contains("\"file\": \"logo.png\""), "{j}");

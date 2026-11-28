@@ -54,7 +54,7 @@ impl Renderer for Flat {
         let mut im = (*fill(size.0, size.1, [40, 20, 80])).clone();
         // un carre blanc par element pose, pour que le fond change reellement
         for (k, d) in decor.iter().enumerate() {
-            let (x, y, w, h) = match d { Decor::Text { x, y, w, h, .. } | Decor::Image { x, y, w, h, .. } | Decor::Shape { x, y, w, h, .. } => (*x, *y, *w, *h) };
+            let (x, y, w, h) = d.rect();
             for yy in y.max(0)..(y + h).min(size.1 as i32) { for xx in x.max(0)..(x + w).min(size.0 as i32) { im.set(xx as u32, yy as u32, [255, 255, 255, 255]); } }
             let _ = k;
         }
@@ -347,6 +347,44 @@ fn styled_buttons_project() {
     assert_eq!((b0.selected.0, b0.activated.0), (0, 0xFF));
     assert_eq!((b1.selected.0, b1.activated.0), (0xFF, 1));
     assert!(logs.iter().any(|l| l.contains("sons des menus : 2 son(s)")), "{logs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rotated_button_occupies_its_bounding_box() {
+    common::fr();
+    let Ok(tools) = Tools::locate() else { return };
+    let dir = std::env::temp_dir().join(format!("bdauthor_rot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Command::new(&tools.ffmpeg).args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=3",
+        "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .arg(dir.join("a.mp4")).status().unwrap().success());
+    // bouton 300 x 90 sans halo ni agrandissement, tourne d'un quart de tour ; un texte tourne de 30 degres sur le fond
+    let proj = r##"{ "title": "Rotation", "language": "fra", "videos": [ {"file": "a.mp4"} ],
+      "encoding": {"preset": "ultrafast"}, "menu": {"background_seconds": 2, "size": "video"},
+      "layout": { "pages": [ { "items": [
+          {"type":"navigation","action":"aller_a","text":"Lire","target":{"play":"video","video":1},"x":800,"y":500,"w":300,"h":90,"angle":90,"style":{"glow":0,"zoom":0}},
+          {"type":"texte","text":"Bonus","size":40,"x":100,"y":100,"w":300,"h":60,"angle":30} ] } ] } }"##;
+    std::fs::write(dir.join("projet.json"), proj).unwrap();
+    let info = {
+        let (mut log, mut prog) = (|_m: &str| {}, |_f: f64| {});
+        let cancel = AtomicBool::new(false);
+        let mut env = BuildEnv { tools: &tools, renderer: &Flat, cancel: &cancel, log: &mut log, progress: &mut prog };
+        build_project(&dir.join("projet.json"), &dir.join("out"), &mut env).unwrap()
+    };
+    assert!(info.report.ok(), "{}", info.report.render());
+    let data = std::fs::read(dir.join("out/BDMV/STREAM/80002.m2ts")).unwrap();
+    let mut segs = Vec::new();
+    for e in bdauthor_core::m2ts::reassemble(&data, 0x1400).unwrap() { segs.extend(bdauthor_core::m2ts::split_segments(&e.data).unwrap()); }
+    let ics = bdauthor_core::ig::Ics::parse(&segs.iter().find(|s| s.name() == "ICS").unwrap().payload).unwrap();
+    let ods: Vec<bdauthor_core::ig::Ods> = segs.iter().filter(|s| s.name() == "ODS").map(|s| bdauthor_core::ig::Ods::parse(&s.payload).unwrap()).collect();
+    let btns: Vec<&bdauthor_core::ig::Button> = ics.pages[0].bogs.iter().flat_map(|g| g.buttons.iter()).collect();
+    assert_eq!(btns.len(), 1);
+    // menu en 720p (echelle 2/3) : bouton 200 x 60 en (533, 333), debout une fois tourne : 60 x 200 autour du meme centre
+    let o = ods.iter().find(|o| o.object_id == btns[0].normal.0).unwrap();
+    assert_eq!((o.width, o.height), (60, 200));
+    assert_eq!((btns[0].x, btns[0].y), (603, 263));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

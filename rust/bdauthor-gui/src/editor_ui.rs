@@ -2,7 +2,7 @@
 use crate::i18n::{tr, trf};
 use crate::App;
 use bdauthor_core::design::{Align, Item, Kind, NavAction, NavLink, PageDesign, SlotReturn, Target};
-use bdauthor_core::editor::{sim_buttons, align_items, add_layer, ItemAlign, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, list_pages, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
+use bdauthor_core::editor::{sim_buttons, align_items, add_layer, ItemAlign, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, dragged_rotated, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, list_pages, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
 use bdauthor_core::ffmpeg::{extract_thumbnail_rgba, probe, Tools};
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_render::{cover_resize, PreviewSlot};
@@ -168,7 +168,7 @@ fn palette() -> Vec<(NewWidget, &'static str, String)> {
 fn new_widget(w: NewWidget, first_video: Option<usize>) -> Item {
     match w {
         NewWidget::Text => Item::text(tr("Text"), 660, 470, 600, 120, 60),
-        NewWidget::Image => Item { x: 100, y: 100, w: 400, h: 300, kind: Kind::Image { path: String::new(), link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() },
+        NewWidget::Image => Item { x: 100, y: 100, w: 400, h: 300, kind: Kind::Image { path: String::new(), link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 },
         NewWidget::VideoFrame => Item::video_frame(660, 300, 600, 338, first_video, 1.0),
         NewWidget::VideoSlot | NewWidget::ChapterSlot => {
             let mut it = Item::video_slot(100, 300, 400, 250, 200, 0, None, "");
@@ -715,7 +715,7 @@ impl App {
             if pick_image {
                 if let Some(f) = rfd::FileDialog::new().add_filter(tr("Images"), &["png", "jpg", "jpeg", "bmp", "svg", "svgz"]).pick_file() {
                     let rel = self.relative(&f);
-                    add = Some(Item { x: 100, y: 100, w: 400, h: 300, kind: Kind::Image { path: rel, link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new() });
+                    add = Some(Item { x: 100, y: 100, w: 400, h: 300, kind: Kind::Image { path: rel, link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 });
                 }
             }
             if let Some(it) = add {
@@ -945,24 +945,50 @@ impl App {
                     // une ligne peut etre parfaitement horizontale ou verticale (cote nul) ; pas de mode proportionnel pour elle
                     let min_side = if matches!(d.orig.kind, Kind::Shape { shape: bdauthor_core::cover::ShapeKind::Line, .. }) { 0 } else { 16 };
                     let ratio = ratio && min_side > 0;
-                    let mut r = if ratio { dragged_rect_ratio(o, d.handle, px - d.start.0, py - d.start.1, grid, 16) } else { dragged_rect(o, d.handle, px - d.start.0, py - d.start.1, grid, min_side) };
+                    // element tourne : deplacement de son rectangle englobant, redimensionnement dans ses axes
+                    let rotated = d.orig.is_rotated();
+                    let mut r = if d.handle == Handle::Rotate { o }
+                        else if rotated { dragged_rotated(&d.orig, d.handle, px - d.start.0, py - d.start.1, grid, min_side, ratio) }
+                        else if ratio { dragged_rect_ratio(o, d.handle, px - d.start.0, py - d.start.1, grid, 16) } else { dragged_rect(o, d.handle, px - d.start.0, py - d.start.1, grid, min_side) };
                     let orig = d.orig.clone();
                     let idx = d.idx;
                     let group = d.group.clone();
-                    // aimantation aux bords et centres de l'ecran et des autres elements visibles (Alt : desactivee)
-                    if self.guide_snap && !(ratio && !d.handle.is_side() && d.handle != Handle::Body) && !ctx.input(|i| i.modifiers.alt) {
+                    // poignee de rotation : angle de depart + angle parcouru autour du centre (Maj : pas de 15 degres ; sinon
+                    // aimantation a 0, 90, 180 et -90 degres a 3 degres pres, sauf avec Alt)
+                    let new_angle = (d.handle == Handle::Rotate).then(|| {
+                        let c = (orig.x as f64 + orig.w as f64 / 2.0, orig.y as f64 + orig.h as f64 / 2.0);
+                        let turn = bdauthor_core::rotate::handle_angle(c, (px as f64, py as f64)) - bdauthor_core::rotate::handle_angle(c, (d.start.0 as f64, d.start.1 as f64));
+                        let a = bdauthor_core::rotate::norm(orig.angle() + turn);
+                        if ctx.input(|i| i.modifiers.shift) { bdauthor_core::rotate::snap(a, 15.0) }
+                        else if !ctx.input(|i| i.modifiers.alt) && (a - bdauthor_core::rotate::snap(a, 90.0)).abs() <= 3.0 { bdauthor_core::rotate::snap(a, 90.0) }
+                        else { a }
+                    });
+                    // aimantation aux bords et centres de l'ecran et des autres elements visibles (Alt : desactivee) ; un element
+                    // tourne s'aimante par son rectangle englobant quand il est deplace (pas en redimensionnement)
+                    if self.guide_snap && d.handle != Handle::Rotate && !(rotated && d.handle != Handle::Body) && !(ratio && !d.handle.is_side() && d.handle != Handle::Body) && !ctx.input(|i| i.modifiers.alt) {
                         let others = snapshot.iter().enumerate().filter(|(j, _)| *j != idx && !group.iter().any(|g| g.0 == *j) && can(*j)).map(|(_, it)| it);
                         let (xs, ys) = snap_lines(others);
-                        let (r2, gx, gy) = snap_item_rect(d.handle, r, &xs, &ys, (6.0 / k).round().max(1.0) as i32, min_side);
-                        if d.handle == Handle::Body {
-                            r = (r2.0.clamp(0, (1920 - r2.2).max(0)), r2.1.clamp(0, (1080 - r2.3).max(0)), r2.2, r2.3);
+                        if rotated {
+                            let mut t = orig.clone();
+                            (t.x, t.y) = (r.0, r.1);
+                            let bb = t.bbox();
+                            let (b2, gx, gy) = snap_item_rect(Handle::Body, bb, &xs, &ys, (6.0 / k).round().max(1.0) as i32, min_side);
+                            (t.x, t.y) = (t.x + b2.0 - bb.0, t.y + b2.1 - bb.1);
+                            keep_in_plane(&mut t);
+                            r = (t.x, t.y, t.w, t.h);
+                            guides = (gx, gy);
                         } else {
-                            r = r2;
+                            let (r2, gx, gy) = snap_item_rect(d.handle, r, &xs, &ys, (6.0 / k).round().max(1.0) as i32, min_side);
+                            if d.handle == Handle::Body {
+                                r = (r2.0.clamp(0, (1920 - r2.2).max(0)), r2.1.clamp(0, (1080 - r2.3).max(0)), r2.2, r2.3);
+                            } else {
+                                r = r2;
+                            }
+                            guides = (gx, gy);
                         }
-                        guides = (gx, gy);
                     }
                     // ligne : une extremite tiree, l'autre fixe (aimantee sur les reperes et sur l'autre bout ; Maj : pas de 45 degres)
-                    let line_end = line_handles(&orig).filter(|_| d.handle != Handle::Body).map(|_| {
+                    let line_end = line_handles(&orig).filter(|_| d.handle != Handle::Body && d.handle != Handle::Rotate).map(|_| {
                         let others = snapshot.iter().enumerate().filter(|(j, _)| *j != idx && can(*j)).map(|(_, it)| it);
                         let (xs, ys) = snap_lines(others);
                         // reperes des autres elements si l'aimantation est active ; l'autre extremite de la ligne attire toujours
@@ -975,7 +1001,9 @@ impl App {
                     });
                     let (gdx, gdy) = (r.0 - orig.x, r.1 - orig.y);
                     if let Some(dd) = info.design_mut(&mut self.model.designs) {
-                        if let (Some(it), Some(m)) = (dd.items.get_mut(idx), &line_end) {
+                        if let (Some(it), Some(a)) = (dd.items.get_mut(idx), new_angle) {
+                            if it.rot != a { it.rot = a; self.dirty = true; self.edit_gen += 1; }
+                        } else if let (Some(it), Some(m)) = (dd.items.get_mut(idx), &line_end) {
                             (it.x, it.y, it.w, it.h) = (m.x, m.y, m.w, m.h);
                             it.kind = m.kind.clone();
                             self.dirty = true;
@@ -987,8 +1015,8 @@ impl App {
                         }
                         for (gi, go) in &group {
                             if let Some(it) = dd.items.get_mut(*gi) {
-                                it.x = (go.x + gdx).clamp(0, (1920 - go.w).max(0));
-                                it.y = (go.y + gdy).clamp(0, (1080 - go.h).max(0));
+                                (it.x, it.y) = (go.x + gdx, go.y + gdy);
+                                keep_in_plane(it);
                             }
                         }
                     }
@@ -1000,7 +1028,8 @@ impl App {
                     let (x0, x1, y0, y1) = (s0.0.min(px), s0.0.max(px), s0.1.min(py), s0.1.max(py));
                     let mut sel = base;
                     for (i, it) in snapshot.iter().enumerate() {
-                        if can(i) && (it.x as f32) < x1 && ((it.x + it.w) as f32) > x0 && (it.y as f32) < y1 && ((it.y + it.h) as f32) > y0 && !sel.contains(&i) { sel.push(i); }
+                        let (bx, by, bw, bh) = it.bbox();
+                        if can(i) && (bx as f32) < x1 && ((bx + bw) as f32) > x0 && (by as f32) < y1 && ((by + bh) as f32) > y0 && !sel.contains(&i) { sel.push(i); }
                     }
                     self.sel_item = sel.pop();
                     self.extra_sel = sel;
@@ -1083,8 +1112,8 @@ impl App {
                         for &k in &all {
                             if k < d.items.len() && can(k) {
                                 let it = &mut d.items[k];
-                                it.x = (it.x + dx).clamp(0, (1920 - it.w).max(0));
-                                it.y = (it.y + dy).clamp(0, (1080 - it.h).max(0));
+                                (it.x, it.y) = (it.x + dx, it.y + dy);
+                                keep_in_plane(it);
                             }
                         }
                         self.bump();
@@ -1096,39 +1125,56 @@ impl App {
                 for (i, it) in d.items.iter().enumerate() {
                     if d.item_hidden(i) { continue; }
                     let r = Rect::from_min_max(to_screen(it.x as f32, it.y as f32), to_screen((it.x + it.w) as f32, (it.y + it.h) as f32));
+                    // cadre a l'ecran : ses quatre coins (tournes avec l'element), et le rectangle qui l'englobe
+                    let quad: Vec<egui::Pos2> = item_corners(it).iter().map(|&(x, y)| to_screen(x, y)).collect();
+                    let tilted = it.is_rotated();
+                    let r_box = if tilted { Rect::from_points(&quad) } else { r };
+                    // contour du cadre (tourne ou non), voile et contours de mise en garde
+                    let outline = |painter: &egui::Painter, shrink: f32, st: Stroke| {
+                        if tilted {
+                            let c = r_box.center();
+                            let pts: Vec<egui::Pos2> = quad.iter().map(|p| *p + (c - *p).normalized() * shrink * std::f32::consts::SQRT_2).collect();
+                            painter.add(egui::Shape::closed_line(pts, st));
+                        } else {
+                            painter.rect_stroke(r.shrink(shrink), 0.0, st);
+                        }
+                    };
+                    let fill = |painter: &egui::Painter, col: Color32| {
+                        if tilted { painter.add(egui::Shape::convex_polygon(quad.clone(), col, Stroke::NONE)); } else { painter.rect_filled(r, 0.0, col); }
+                    };
                     let selected = self.sel_item == Some(i);
                     let col = kind_color(&it.kind);
                     let multi = !self.extra_sel.is_empty() && (selected || self.extra_sel.contains(&i));
                     if multi {
                         // selection multiple : contour en tirets sur chaque element (fond sombre + tirets clairs : visible sur tout decor)
-                        let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                        let pts = [quad[0], quad[1], quad[2], quad[3], quad[0]];
                         painter.add(egui::Shape::line(pts.to_vec(), Stroke::new(3.0_f32, Color32::from_black_alpha(170))));
                         painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0_f32, Color32::WHITE), 7.0, 5.0));
                     } else if selected && self.preview_pulse > 0 {
                         // animation en cours dans l'apercu : ni voile ni cadre epais (ils la cacheraient), un contour fin seulement
-                        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(140)));
+                        outline(&painter, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(140)));
                     } else if let (true, Some((a, z))) = (selected, line_ends(it)) {
                         // ligne selectionnee : son trait en surbrillance (pas de cadre)
                         let (a, z) = (to_screen(a.0 as f32, a.1 as f32), to_screen(z.0 as f32, z.1 as f32));
                         painter.line_segment([a, z], Stroke::new(4.0_f32, Color32::from_black_alpha(150)));
                         painter.line_segment([a, z], Stroke::new(1.5_f32, Color32::WHITE));
                     } else if selected {
-                        if self.cfg.page_veil { painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)); }
-                        painter.rect_stroke(r, 0.0, Stroke::new(2.5_f32, Color32::WHITE));
+                        if self.cfg.page_veil { fill(&painter, Color32::from_rgba_unmultiplied(255, 255, 255, 28)); }
+                        outline(&painter, 0.0, Stroke::new(2.5_f32, Color32::WHITE));
                     } else {
-                        painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, col));
+                        outline(&painter, 0.0, Stroke::new(1.0_f32, col));
                     }
                     if overlapping.contains(&i) {
                         // chevauchement : contour rouge qui clignote (la page se redessine tant qu'il y en a)
                         if (ctx.input(|inp| inp.time) * 2.5) as i64 % 2 == 0 {
-                            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(230, 40, 40, 40));
-                            painter.rect_stroke(r.shrink(1.5), 0.0, Stroke::new(3.5_f32, Color32::from_rgb(235, 40, 40)));
+                            fill(&painter, Color32::from_rgba_unmultiplied(230, 40, 40, 40));
+                            outline(&painter, 1.5, Stroke::new(3.5_f32, Color32::from_rgb(235, 40, 40)));
                         }
                         ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     } else if covered.contains(&i) {
                         // texte sous / sur un bouton : contour orange qui clignote
                         if (ctx.input(|inp| inp.time) * 2.5) as i64 % 2 == 0 {
-                            painter.rect_stroke(r.shrink(1.5), 0.0, Stroke::new(3.0_f32, Color32::from_rgb(245, 160, 40)));
+                            outline(&painter, 1.5, Stroke::new(3.0_f32, Color32::from_rgb(245, 160, 40)));
                         }
                         ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     }
@@ -1138,11 +1184,11 @@ impl App {
                             None => "?".to_string(),
                         };
                         let shown = if it.link().is_some() { format!("{shown} →") } else { shown };
-                        painter.text(r.min + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, shown, egui::FontId::proportional(14.0), col);
+                        painter.text(r_box.min + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, shown, egui::FontId::proportional(14.0), col);
                     }
                     if let Kind::Image { frame: Some(f), .. } = it.kind {
                         let shown = match f.video { Some(v) => format!("V{} @{}", v + 1, mmss(f.at)), None => "?".to_string() };
-                        painter.text(r.min + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, shown, egui::FontId::proportional(14.0), col);
+                        painter.text(r_box.min + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, shown, egui::FontId::proportional(14.0), col);
                     }
                     if let (true, false, Some((a, z))) = (selected, multi, line_ends(it)) {
                         // ligne : deux poignees, une a chaque extremite (comme dans l'editeur de jaquette)
@@ -1152,15 +1198,28 @@ impl App {
                             painter.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 1.0, Stroke::new(1.0_f32, Color32::BLACK));
                         }
                     } else if selected && !multi {
-                        // poignees rentrees dans le plan si l'element touche un bord (meme calcul que la detection)
-                        let (hl, ht, hr, hb) = handle_edges(it, 6.0 / k);
-                        let (a, z) = (to_screen(hl, ht), to_screen(hr, hb));
-                        let hrect = Rect::from_min_max(a, z);
-                        for c in [hrect.left_top(), hrect.right_top(), hrect.left_bottom(), hrect.right_bottom()] {
+                        // poignee de rotation : un rond relie au milieu du bord le plus proche
+                        let (hx, hy) = rotate_handle(it, 12.0 / k);
+                        let (fx, fy) = rotate_handle_base(it, 12.0 / k);
+                        let (hc, base) = (to_screen(hx, hy), to_screen(fx, fy));
+                        painter.line_segment([base, hc], Stroke::new(3.0_f32, Color32::from_black_alpha(150)));
+                        painter.line_segment([base, hc], Stroke::new(1.5_f32, Color32::WHITE));
+                        painter.circle(hc, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
+                        let (corners, sides): (Vec<egui::Pos2>, Vec<egui::Pos2>) = if tilted {
+                            // element tourne : poignees sur son cadre tourne
+                            let p = |u: f32, v: f32| { let (x, y) = item_point(it, u, v); to_screen(x, y) };
+                            (vec![p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), p(1.0, 1.0)], vec![p(0.5, 0.0), p(0.5, 1.0), p(0.0, 0.5), p(1.0, 0.5)])
+                        } else {
+                            // poignees rentrees dans le plan si l'element touche un bord (meme calcul que la detection)
+                            let (hl, ht, hr, hb) = handle_edges(it, 6.0 / k);
+                            let hrect = Rect::from_min_max(to_screen(hl, ht), to_screen(hr, hb));
+                            (vec![hrect.left_top(), hrect.right_top(), hrect.left_bottom(), hrect.right_bottom()], vec![hrect.center_top(), hrect.center_bottom(), hrect.left_center(), hrect.right_center()])
+                        };
+                        for c in corners {
                             painter.rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, Color32::WHITE);
                         }
                         // poignees des cotes (redimensionnement dans un seul sens)
-                        for c in [hrect.center_top(), hrect.center_bottom(), hrect.left_center(), hrect.right_center()] {
+                        for c in sides {
                             painter.rect_filled(Rect::from_center_size(c, vec2(7.0, 7.0)), 1.0, Color32::from_gray(225));
                         }
                     }
@@ -1192,8 +1251,11 @@ impl App {
                 // en selection multiple : pas de poignees de redimensionnement
                 let prio = if self.extra_sel.is_empty() { self.sel_item } else { None };
                 let line_sel = prio.and_then(|i| snapshot.get(i)).and_then(line_handles).is_some();
+                let tilted_sel = prio.and_then(|i| snapshot.get(i)).is_some_and(|it| it.is_rotated());
                 match hit_test_where(&snapshot, px, py, prio, 12.0 / k, &can) {
                     Some((i, h)) if h != Handle::Body && line_sel && Some(i) == prio => ctx.set_cursor_icon(egui::CursorIcon::Crosshair),
+                    Some((_, Handle::Rotate)) => ctx.set_cursor_icon(egui::CursorIcon::Alias),
+                    Some((i, h)) if h != Handle::Body && tilted_sel && Some(i) == prio => ctx.set_cursor_icon(egui::CursorIcon::Move),
                     Some((_, Handle::TopLeft)) | Some((_, Handle::BottomRight)) => ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe),
                     Some((_, Handle::TopRight)) | Some((_, Handle::BottomLeft)) => ctx.set_cursor_icon(egui::CursorIcon::ResizeNeSw),
                     Some((_, Handle::Left)) | Some((_, Handle::Right)) => ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
@@ -1483,6 +1545,8 @@ impl App {
                 ui.label(tr("Height")); changed |= ui.add(egui::DragValue::new(&mut it.h).range(min_side..=1080)).changed();
                 ui.end_row();
             });
+            // une ligne ne tourne pas : ses extremites donnent deja sa direction
+            if min_side > 0 { changed |= crate::rotation_field(ui, &mut it.rot); }
             let h = it.h;
             match &mut it.kind {
                 Kind::Slot { thumb_h, video, link, start, chapter, label, thumb_at, ret } => {

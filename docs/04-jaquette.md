@@ -48,13 +48,13 @@ La liste du panneau de gauche va du premier plan (en haut) à l'arrière-plan (e
 - **Rectangle de sélection** ou **Maj+clic** : sélection multiple, puis alignement, centrage, répartition ou copie du groupe. Les réglages de l'élément principal restent affichés, et ce que vous y changez s'applique aussi aux autres éléments sélectionnés du même type (taille, rotation, couleurs, police, contour, ombre, bordure…), le contenu et la position de chacun restant les siens.
 - **Flèches du clavier** : 0,5 mm (Maj : 5 mm, Ctrl : 0,1 mm) ; **Suppr** : supprimer.
 - **Ctrl+C / Ctrl+X / Ctrl+V**, **Dupliquer**, **Ctrl+Z / Ctrl+Y**.
-- **Rotation** : horizontal, 90° (texte qui se lit de haut en bas, typique d'une tranche) ou 270° (de bas en haut).
-- **Placer sur** : remplit en un clic le dos, la tranche, la face, le haut ou le bas de la feuille, ou le disque. Placé sur la tranche, un texte est tourné automatiquement.
+- **Rotation** : angle libre, en degrés dans le sens des aiguilles d'une montre (négatif : sens inverse), autour du centre du cadre. Raccourcis 0°, 90° (texte qui se lit de haut en bas, typique d'une tranche), −90° (de bas en haut) et 180°. Sur la feuille, la **poignée ronde** au-dessus du cadre fait tourner l'élément à la souris (Maj : par pas de 15° ; près de 0°, 90°, 180° et −90°, l'angle s'aimante ; Alt : sans aimantation). Un élément tourné garde ses poignées sur son cadre tourné : on le redimensionne dans son propre sens. Textes, images, formes, tableaux et codes-barres tournent ; une ligne se règle par ses extrémités. Les jaquettes enregistrées avec une ancienne version (rotation 90° ou 270°) s'ouvrent à l'identique.
+- **Placer sur** : remplit en un clic le dos, la tranche, la face, le haut ou le bas de la feuille, ou le disque. Placé sur la tranche, un texte non tourné est tourné de 90°, et le cadre d'un élément debout est couché pour remplir la zone.
 - **Alignement et centrage** : entre éléments ou sur la feuille.
 
 ### Repères et vue
 
-- **Aimanter** : pendant un déplacement, les bords et centres s'aimantent sur les repères de la feuille (dos, tranche, face) et sur les autres éléments.
+- **Aimanter** : pendant un déplacement, les bords et centres s'aimantent sur les repères de la feuille (dos, tranche, face) et sur les autres éléments (pour un élément tourné : le rectangle qui l'englobe ; il ne s'aimante pas pendant un redimensionnement).
 - **Grille** : pas réglable ; Alt la désactive le temps du geste.
 - **Marge de sécurité**, **règles en mm ou en pouces**.
 - **Fond** et **Repères** : couleurs autour de la feuille et des lignes de coupe et de pli dans l'éditeur (non imprimées).

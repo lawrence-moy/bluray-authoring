@@ -86,17 +86,29 @@ pub enum Decor {
     Image { path: PathBuf, x: i32, y: i32, w: i32, h: i32 },
     /// Rectangle, ellipse ou ligne (`paint` deja a l'echelle du fond).
     Shape { shape: crate::cover::ShapeKind, x: i32, y: i32, w: i32, h: i32, paint: crate::design::Paint },
+    /// Dessin `inner` tourne de `deg` degres (sens horaire) autour du centre de son cadre.
+    Rotated { deg: f64, inner: Box<Decor> },
 }
 
 impl Decor {
-    /// Rectangle (x, y, largeur, hauteur) du cadre.
+    /// Rectangle (x, y, largeur, hauteur) du cadre ; pour un dessin tourne, le rectangle qui l'englobe.
     pub fn rect(&self) -> (i32, i32, i32, i32) {
-        match self { Decor::Text { x, y, w, h, .. } | Decor::Image { x, y, w, h, .. } | Decor::Shape { x, y, w, h, .. } => (*x, *y, *w, *h) }
+        match self {
+            Decor::Text { x, y, w, h, .. } | Decor::Image { x, y, w, h, .. } | Decor::Shape { x, y, w, h, .. } => (*x, *y, *w, *h),
+            Decor::Rotated { deg, inner } => crate::rotate::bbox_i(inner.rect(), *deg),
+        }
     }
     pub fn shifted(&self, dx: i32, dy: i32) -> Decor {
         let mut d = self.clone();
-        match &mut d { Decor::Text { x, y, .. } | Decor::Image { x, y, .. } | Decor::Shape { x, y, .. } => { *x += dx; *y += dy; } }
+        match &mut d {
+            Decor::Text { x, y, .. } | Decor::Image { x, y, .. } | Decor::Shape { x, y, .. } => { *x += dx; *y += dy; }
+            Decor::Rotated { inner, .. } => **inner = inner.shifted(dx, dy),
+        }
         d
+    }
+    /// Le dessin, tourne de `deg` degres s'il le faut.
+    pub fn rotated(self, deg: f64) -> Decor {
+        if crate::rotate::is_rotated(deg) { Decor::Rotated { deg: crate::rotate::norm(deg), inner: Box::new(self) } } else { self }
     }
     pub fn intersects(&self, r: (i32, i32, i32, i32)) -> bool {
         let (x, y, w, h) = self.rect();
@@ -197,6 +209,7 @@ struct ButtonEnv<'a> {
     /// chemin complet d'un fichier du projet
     abs: &'a dyn Fn(&str) -> PathBuf,
     /// dessin d'un texte ou d'une image a une echelle donnee (textes et images cliquables)
+    /// dessin a plat d'un texte ou d'une image (sans sa rotation, appliquee au bouton entier)
     to_decor: &'a dyn Fn(&Item, f64) -> Option<Decor>,
     /// contenu et commandes d'une vignette montrant une video choisie (video ou chapitre)
     slot_spec: &'a dyn Fn(&Item) -> Option<SlotSpec>,
@@ -220,8 +233,6 @@ fn page_buttons(e: &ButtonEnv, design: &PageDesign, decor: &[(usize, Decor)], pa
         let st = it.look.style.as_ref().unwrap_or(e.style).scaled(s);
         let (mx, my) = st.margins(w, h);
         let (bx, by, bw, bh) = (x - mx, y - my, w + 2 * mx, h + 2 * my);
-        // textes et images places au-dessus de ce bouton dans l'ordre de superposition : poses sur ses images
-        let above: Vec<Decor> = decor.iter().filter(|(i, d)| *i > idx && d.intersects((bx, by, bw, bh))).map(|(_, d)| d.shifted(-bx, -by)).collect();
         let skin = &it.look.skin;
         let skinned = skin.has_normal() && !matches!(it.kind, Kind::Slot { .. });
         // dessin des etats pour un style donne (appele une fois par image du halo anime)
@@ -294,6 +305,25 @@ fn page_buttons(e: &ButtonEnv, design: &PageDesign, decor: &[(usize, Decor)], pa
             // la premiere image est deja l'etat normal ; les suivantes forment l'animation
             nframes = all.into_iter().skip(1).collect();
         }
+        // element tourne : chaque image (bouton centre, halo compris) tourne autour de son centre ; le bouton du disque est le
+        // rectangle qui l'englobe
+        let angle = it.angle();
+        let (bx, by, bw, bh, states, frames, nframes) = if crate::rotate::is_rotated(angle) {
+            let (cw0, ch0) = (bw.max(1) as u32, bh.max(1) as u32);
+            let pivot = (bw.max(1) as f64 / 2.0, bh.max(1) as f64 / 2.0);
+            let spin = |im: &RgbaImage| crate::rotate::rotate_image(&recenter(im, cw0, ch0), angle, pivot);
+            let (n0, off) = spin(&states[0]);
+            let (rw, rh) = (n0.width as i32, n0.height as i32);
+            let same = |im: &RgbaImage| { let (r, _) = spin(im); Arc::new(recenter(&r, rw as u32, rh as u32)) };
+            let n = Arc::new(n0);
+            let sl = if Arc::ptr_eq(&states[1], &states[0]) { n.clone() } else { same(&states[1]) };
+            let ac = if Arc::ptr_eq(&states[2], &states[1]) { sl.clone() } else if Arc::ptr_eq(&states[2], &states[0]) { n.clone() } else { same(&states[2]) };
+            let frames: Vec<Arc<RgbaImage>> = frames.iter().map(|f| same(f)).collect();
+            let nframes: Vec<Arc<RgbaImage>> = nframes.iter().map(|f| same(f)).collect();
+            (bx + off.0, by + off.1, rw, rh, [n, sl, ac], frames, nframes)
+        } else { (bx, by, bw, bh, states, frames, nframes) };
+        // textes et images places au-dessus de ce bouton dans l'ordre de superposition : poses sur ses images
+        let above: Vec<Decor> = decor.iter().filter(|(i, d)| *i > idx && d.intersects((bx, by, bw, bh))).map(|(_, d)| d.shifted(-bx, -by)).collect();
         let cover = |im: Arc<RgbaImage>| if above.is_empty() { im } else { renderer.overlay([im.clone(), im.clone(), im], &above)[0].clone() };
         let states = if above.is_empty() { states } else { renderer.overlay(states, &above) };
         let frames: Vec<Arc<RgbaImage>> = frames.into_iter().map(cover).collect();
@@ -1321,8 +1351,8 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     }
     let sd = size.0 as f64 / 1920.0; // echelle des textes/images poses sur le fond (qui a la taille de la video)
     // (rang dans l'ordre de superposition, decor) : le rang sert a poser sur les boutons ce qui est au-dessus d'eux
-    // dessin d'un texte ou d'une image a l'echelle `k`
-    let to_decor = |it: &Item, k: f64| -> Option<Decor> {
+    // dessin d'un texte ou d'une image a l'echelle `k`, a plat (sans la rotation de l'element : aussi pour l'interieur d'un bouton)
+    let to_flat_decor = |it: &Item, k: f64| -> Option<Decor> {
         let (x, y, w, h) = it.scaled(k);
         match &it.kind {
             Kind::Text { text, size, color, align, font, deco, .. } => {
@@ -1338,6 +1368,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             _ => None,
         }
     };
+    let to_decor = |it: &Item, k: f64| -> Option<Decor> { to_flat_decor(it, k).map(|d| d.rotated(it.angle())) };
     // textes et images non cliquables (les cliquables sont des boutons), a l'echelle `k`
     let scale_decor = |d: &PageDesign, k: f64| -> Vec<(usize, Decor)> {
         d.items.iter().enumerate().filter(|(_, it)| it.link().is_none()).filter_map(|(rank, it)| to_decor(it, k).map(|x| (rank, x))).collect()
@@ -1427,7 +1458,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             }
         };
         let benv = ButtonEnv {
-            tools: env.tools, renderer: env.renderer, style: &designs.style, abs: &p, to_decor: &to_decor, slot_spec: &slot_spec, s: sc_,
+            tools: env.tools, renderer: env.renderer, style: &designs.style, abs: &p, to_decor: &to_flat_decor, slot_spec: &slot_spec, s: sc_,
             plane: (menu_size.0, menu_size.1), langs: &lang_ids, sounds: &sound_ids,
         };
         let decor_r = scale_decor(d, sc_);

@@ -1604,5 +1604,8 @@
   "Paste the colour": "Coller la couleur",
   "The clipboard holds no colour (#RRGGBB, #RGB or r, g, b)": "Le presse-papiers ne contient pas de couleur (#RRGGBB, #RGB ou r, v, b)",
   "Value:": "Valeur :",
-  "invalid": "invalide"
+  "invalid": "invalide",
+  "Upside down": "À l’envers",
+  "Angle in degrees, clockwise (negative: anticlockwise)": "Angle en degrés, dans le sens des aiguilles d’une montre (négatif : sens inverse)",
+  "The item turns around the centre of its frame. On the sheet or the page: drag the round handle above the frame (Shift: 15° steps; near 0°, 90°, 180° and −90° it snaps, Alt: no snapping).": "L’élément tourne autour du centre de son cadre. Sur la feuille ou la page : faire glisser la poignée ronde au-dessus du cadre (Maj : par pas de 15° ; près de 0°, 90°, 180° et −90°, l’angle s’aimante ; Alt : sans aimantation)."
 }

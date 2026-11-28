@@ -24,6 +24,30 @@
   sur la mire ; reste à tester une vraie génération ; vérifier que
   `-strict:v strict` fait bien écrire les SEI buffering period par QSV, et que l'entrelacé passe. Puis graver un BD-RE.
 
+## Rotation libre des éléments (`rotate.rs`)
+
+- Modèle commun aux deux éditeurs : le cadre reste celui de l'élément **à plat** (x, y, largeur, hauteur), plus un angle en
+  degrés (sens horaire à l'écran, normalisé dans ]-180, 180]) autour du centre du cadre. Clé JSON `angle` (absente à 0°), dans les
+  éléments du menu (`design::Item::rot`) et de la jaquette / étiquette (`cover::CoverItem::rot`, `f64`). Une ligne ne tourne
+  jamais (angle ignoré, non écrit).
+- **Anciens fichiers de jaquette** : clé `rotation` (90 / 270) avec un cadre déjà tourné ; à la lecture, largeur et hauteur sont
+  échangées autour du même centre et l'angle devient 90 / -90 (même dessin). Réécrits avec `angle` ; une ancienne version de
+  l'appli qui relit un fichier récent ignore la rotation.
+- Rendu : dessin à plat sur un calque transparent (avec une marge pour contour, ombre et débordement du texte), puis
+  `rotate::rotate_image` (bilinéaire en alpha prémultiplié ; quart de tour exact sans lissage) autour du pivot. Jaquette :
+  `CoverLayout::items` porte un `Spin` (angle + pivot en pixels, centre du cadre arrondi comme le dessin) ; les morceaux d'un
+  tableau, d'un code-barres ou du fond d'un texte tournent autour du centre de l'élément (bords des cases lissés séparément).
+  Menu : `project::Decor::Rotated` pour le fond ; l'aperçu de l'éditeur tourne chaque image posée.
+- **Disque** : un bouton tourné (vignette, navigation, texte ou image cliquable, halo et animations compris) a ses images
+  d'états tournées autour de leur centre ; le bouton IG est le rectangle englobant (validation « hors de l'écran »,
+  chevauchements, aimantation et rectangle de sélection utilisent `Item::bbox`). Vérifié par
+  `tests/project.rs::rotated_button_occupies_its_bounding_box` (ffmpeg requis : `BDAUTHOR_FFMPEG_DIR`).
+- Souris : poignée ronde au-dessus du milieu du bord haut (sous le bord bas si elle sortirait de la vue) ; Maj : pas de 15°,
+  sinon aimantation à 3° de 0 / 90 / 180 / -90 (Alt : non). Redimensionnement dans les axes de l'élément (`rotate::place_local`,
+  `editor::dragged_rotated` : le côté opposé reste fixe à l'écran), sans aimantation ; déplacement aimanté par le rectangle englobant.
+- Alignement, centrage et répartition (`editor::align_items`, `cover::align_cover`) : sur les rectangles englobants.
+- À faire : vérifier sur lecteur de salon un bouton tourné (palette : les bords lissés ajoutent des couleurs).
+
 ## Modification groupée (sélection multiple)
 
 - Inspecteur des deux éditeurs : l'élément principal est modifié normalement ; à la fin (après les fenêtres de choix : police,

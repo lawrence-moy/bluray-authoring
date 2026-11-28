@@ -313,7 +313,8 @@ impl InfoTable {
 }
 
 /// Element de jaquette. Position et taille en millimetres depuis le coin haut gauche de la jaquette *rognee* (le fond perdu a
-/// donc des coordonnees negatives) ; `rot` : rotation du cadre (0, 90 ou 270 degres, sens horaire).
+/// donc des coordonnees negatives) ; `rot` : rotation libre en degres (sens horaire, dans ]-180, 180]) autour du centre du cadre,
+/// qui reste celui de l'element a plat (une ligne et ses extremites ne tournent pas : `rot` est ignore).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoverItem {
     pub kind: CoverKind,
@@ -321,7 +322,7 @@ pub struct CoverItem {
     pub y: f64,
     pub w: f64,
     pub h: f64,
-    pub rot: u16,
+    pub rot: f64,
     pub name: String,
     /// numero du calque (0 = le plus en arriere)
     pub layer: usize,
@@ -329,7 +330,7 @@ pub struct CoverItem {
 
 impl CoverItem {
     pub fn text(text: &str, x: f64, y: f64, w: f64, h: f64, size_pt: f64) -> CoverItem {
-        CoverItem { kind: CoverKind::Text { text: text.into(), size_pt, color: [255, 255, 255], align: Align::Center, font: String::new(), fx: TextFx::default() }, x, y, w, h, rot: 0, name: String::new(), layer: 0 }
+        CoverItem { kind: CoverKind::Text { text: text.into(), size_pt, color: [255, 255, 255], align: Align::Center, font: String::new(), fx: TextFx::default() }, x, y, w, h, rot: 0.0, name: String::new(), layer: 0 }
     }
     /// Rectangle plein blanc, ellipse pleine blanche, ou trait blanc de 0,5 mm.
     /// Extremites d'une ligne (debut = a gauche) ; `None` pour tout autre element.
@@ -366,14 +367,14 @@ impl CoverItem {
 
     pub fn shape(shape: ShapeKind, x: f64, y: f64, w: f64, h: f64) -> CoverItem {
         let (fill, stroke) = if shape == ShapeKind::Line { (None, Some([255, 255, 255])) } else { (Some([255, 255, 255]), None) };
-        CoverItem { kind: CoverKind::Shape { shape, fill, stroke, stroke_mm: 0.5, radius_mm: 0.0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None }, x, y, w, h, rot: 0, name: String::new(), layer: 0 }
+        CoverItem { kind: CoverKind::Shape { shape, fill, stroke, stroke_mm: 0.5, radius_mm: 0.0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None }, x, y, w, h, rot: 0.0, name: String::new(), layer: 0 }
     }
     /// Image d'une video (a choisir) : 16/9 par defaut.
     pub fn video_image(x: f64, y: f64, w: f64, h: f64) -> CoverItem {
-        CoverItem { kind: CoverKind::VideoImage { frame: VideoFrame { video: None, at: 0.0, crop: None } }, x, y, w, h, rot: 0, name: String::new(), layer: 0 }
+        CoverItem { kind: CoverKind::VideoImage { frame: VideoFrame { video: None, at: 0.0, crop: None } }, x, y, w, h, rot: 0.0, name: String::new(), layer: 0 }
     }
     pub fn image(path: &str, x: f64, y: f64, w: f64, h: f64) -> CoverItem {
-        CoverItem { kind: CoverKind::Image { path: path.into() }, x, y, w, h, rot: 0, name: String::new(), layer: 0 }
+        CoverItem { kind: CoverKind::Image { path: path.into() }, x, y, w, h, rot: 0.0, name: String::new(), layer: 0 }
     }
 }
 
@@ -487,8 +488,51 @@ pub struct CoverLayout {
     /// zones colorees (x, y, w, h) en pixels, etendues jusqu'au bord du fond perdu
     pub fills: Vec<((i32, i32, i32, i32), [u8; 3])>,
     pub bg_image: Option<PathBuf>,
-    /// elements : cadre et contenu en pixels, rotation
-    pub items: Vec<(CoverDecor, u16)>,
+    /// elements : cadre et contenu en pixels (a plat), rotation
+    pub items: Vec<(CoverDecor, Spin)>,
+}
+
+/// Rotation d'un dessin pose : angle en degres (sens horaire) autour du point (cx, cy), en pixels de la feuille. Les morceaux
+/// d'un meme element (tableau, code-barres, fond d'un texte) tournent autour du centre de l'element.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Spin {
+    pub deg: f64,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+impl Spin {
+    pub fn is_rotated(&self) -> bool { crate::rotate::is_rotated(self.deg) }
+    /// La meme rotation, le pivot decale de (dx, dy).
+    pub fn shifted(self, dx: f64, dy: f64) -> Spin { Spin { cx: self.cx + dx, cy: self.cy + dy, ..self } }
+    /// Rectangle englobant (pixels entiers) du cadre `r` elargi de `m` de chaque cote, une fois tourne.
+    pub fn bbox(&self, r: (i32, i32, i32, i32), m: i32) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = (r.0 - m, r.1 - m, r.2 + 2 * m, r.3 + 2 * m);
+        if !self.is_rotated() { return (x, y, w, h); }
+        let c = (self.cx, self.cy);
+        let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(a, b)| crate::rotate::rotate_pt((a as f64, b as f64), c, self.deg));
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for (a, b) in pts { x0 = x0.min(a); y0 = y0.min(b); x1 = x1.max(a); y1 = y1.max(b); }
+        let (ix, iy) = (x0.floor() as i32, y0.floor() as i32);
+        (ix, iy, x1.ceil() as i32 - ix, y1.ceil() as i32 - iy)
+    }
+}
+
+/// Marge (pixels) autour du cadre d'un dessin ou il peut deborder : contour et ombre d'un texte, bords lisses d'une forme.
+pub fn decor_margin(d: &CoverDecor) -> i32 {
+    match d {
+        CoverDecor::Text { outline, shadow, size, .. } => outline + shadow + 2 + size / 6,
+        CoverDecor::Shape { stroke_px, .. } => 2 + stroke_px,
+        CoverDecor::Image { .. } => 1,
+    }
+}
+
+/// Rotation de l'element `it` (pivot : centre de son cadre) sur une feuille a `dpi` dont le fond perdu fait `b` pixels.
+fn item_spin(it: &CoverItem, b: i32, dpi: u32) -> Spin {
+    if matches!(&it.kind, CoverKind::Shape { shape: ShapeKind::Line, .. }) || !crate::rotate::is_rotated(it.rot) { return Spin::default(); }
+    // centre du cadre en pixels tel qu'il est pose (memes arrondis que le dessin) : un quart de tour reste net
+    let (x, y, w, h) = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
+    Spin { deg: crate::rotate::norm(it.rot), cx: x as f64 + w as f64 / 2.0, cy: y as f64 + h as f64 / 2.0 }
 }
 
 /// Element pose, en pixels (cadre et contenu).
@@ -526,7 +570,7 @@ fn color_from(v: Option<&Value>, d: [u8; 3]) -> [u8; 3] {
 
 /// Dessin d'un element simple (texte, image, forme) en pixels a `dpi`, avec sa rotation ; `b` : fond perdu en pixels. Les tableaux,
 /// codes-barres et fonds de texte sont poses a part par `Cover::layout_with`.
-fn item_decor_px(it: &CoverItem, b: i32, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> Option<(CoverDecor, u16)> {
+fn item_decor_px(it: &CoverItem, b: i32, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> Option<(CoverDecor, Spin)> {
     let abs = |p: &str| -> PathBuf { let q = Path::new(p); if q.is_absolute() { q.to_path_buf() } else { base.join(q) } };
         let (x, y) = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi));
         let is_line = matches!(&it.kind, CoverKind::Shape { shape: ShapeKind::Line, .. });
@@ -557,12 +601,12 @@ fn item_decor_px(it: &CoverItem, b: i32, dpi: u32, base: &Path, vars: &BTreeMap<
                 CoverDecor::Shape { flip: *flip, style: *style, arrow: *arrow, shape: *shape, x, y, w: iw, h: ih, fill: *fill, stroke: *stroke, stroke_px: if stroke.is_some() { mm_px(*stroke_mm, dpi).max(1) } else { 0 }, radius_px: mm_px(*radius_mm, dpi).max(0), alpha: 1.0 }
             }
         };
-    Some((d, if is_line { 0 } else { it.rot }))
+    Some((d, item_spin(it, b, dpi)))
 }
 
 /// Dessin d'un element en pixels a `dpi` (feuille dont le fond perdu fait `bleed_mm`), comme dans `Cover::layout_with` : pour un
 /// texte, son cadre et son texte (champs remplaces) sans son fond. `None` : rien a dessiner (texte vide, image manquante...).
-pub fn item_decor(it: &CoverItem, bleed_mm: f64, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> Option<(CoverDecor, u16)> {
+pub fn item_decor(it: &CoverItem, bleed_mm: f64, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> Option<(CoverDecor, Spin)> {
     let dpi = dpi.max(30);
     item_decor_px(it, mm_px(bleed_mm, dpi), dpi, base, vars)
 }
@@ -669,21 +713,23 @@ impl Cover {
         for i in draw_order(&self.items, &self.layers) {
             let it = &self.items[i];
             match &it.kind {
-                // un tableau : plusieurs dessins, toujours a l'horizontale
+                // un tableau : plusieurs dessins, tournes ensemble autour du centre du tableau
                 CoverKind::InfoTable { table } => {
                     let r = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
-                    items.extend(table.decors(r, dpi, vars, base).into_iter().map(|d| (d, 0)));
+                    let sp = item_spin(it, b, dpi);
+                    items.extend(table.decors(r, dpi, vars, base).into_iter().map(|d| (d, sp)));
                 }
-                // un code-barres : fond, barres et texte, toujours a l'horizontale
+                // un code-barres : fond, barres et texte
                 CoverKind::Barcode { code } => {
                     let r = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
-                    items.extend(code.decors(r, dpi, it.w, vars, base).into_iter().map(|d| (d, 0)));
+                    let sp = item_spin(it, b, dpi);
+                    items.extend(code.decors(r, dpi, it.w, vars, base).into_iter().map(|d| (d, sp)));
                 }
                 // texte sur fond : un rectangle de la taille du cadre, dessine juste dessous (meme rotation)
                 CoverKind::Text { fx: TextFx { bg: Some(c), bg_radius_mm, bg_opacity, .. }, .. } => {
                     let r = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
                     items.push((CoverDecor::Shape { flip: false, style: LineStyle::Solid, arrow: LineArrow::None, shape: ShapeKind::Rect, x: r.0, y: r.1, w: r.2, h: r.3,
-                        fill: Some(*c), stroke: None, stroke_px: 0, radius_px: mm_px(*bg_radius_mm, dpi).max(0), alpha: (*bg_opacity).min(100) as f32 / 100.0 }, it.rot));
+                        fill: Some(*c), stroke: None, stroke_px: 0, radius_px: mm_px(*bg_radius_mm, dpi).max(0), alpha: (*bg_opacity).min(100) as f32 / 100.0 }, item_spin(it, b, dpi)));
                     items.extend(item_decor_px(it, b, dpi, base, vars));
                 }
                 _ => items.extend(item_decor_px(it, b, dpi, base, vars)),
@@ -1169,7 +1215,8 @@ fn item_to_value(it: &CoverItem) -> Value {
         }
     }
     for (k, v) in [("x", it.x), ("y", it.y), ("w", it.w), ("h", it.h)] { e.push((k.into(), n((v * 100.0).round() / 100.0))); }
-    if it.rot != 0 { e.push(("rotation".into(), n(it.rot as f64))); }
+    // « angle » : rotation libre du cadre a plat (l'ancienne cle « rotation » donnait un cadre deja tourne, voir `item_from_value`)
+    if crate::rotate::is_rotated(it.rot) && it.line_ends().is_none() { e.push(("angle".into(), n(crate::rotate::norm(it.rot)))); }
     if !it.name.is_empty() { e.push(("name".into(), Value::Str(it.name.clone()))); }
     if it.layer != 0 { e.push(("layer".into(), n(it.layer as f64))); }
     Value::Obj(e)
@@ -1265,8 +1312,21 @@ fn item_from_value(e: &Value, k: usize, what: &str) -> Result<CoverItem, String>
         t => return Err(trf!("{}, item {}: unknown type {}", what, k + 1, format!("{:?}", t))),
     };
     let min_side = if matches!(&kind, CoverKind::Shape { shape: ShapeKind::Line, .. }) { 0.0 } else { 1.0 };
-    let rot = match f("rotation").round() as i64 { 90 => 90, 270 | -90 => 270, _ => 0 };
-    Ok(CoverItem { kind, x: f("x"), y: f("y"), w: f("w").max(min_side), h: f("h").max(min_side), rot, name: e.get("name").and_then(Value::as_str).unwrap_or("").to_string(), layer: f("layer").max(0.0) as usize })
+    let (mut x, mut y, mut w, mut h) = (f("x"), f("y"), f("w").max(min_side), f("h").max(min_side));
+    let is_line = matches!(&kind, CoverKind::Shape { shape: ShapeKind::Line, .. });
+    let rot = if is_line { 0.0 } else if let Some(a) = e.get("angle").and_then(Value::as_f64) { crate::rotate::norm(a) } else {
+        // fichier d'une version precedente : quart de tour, cadre donne deja tourne ; il devient le cadre a plat (largeur et
+        // hauteur echangees, meme centre), pour le meme dessin
+        let r = match f("rotation").round() as i64 { 90 => 90.0, 270 | -90 => -90.0, _ => 0.0 };
+        if r != 0.0 {
+            let r2 = |v: f64| (v * 100.0).round() / 100.0;
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            (w, h) = (h, w);
+            (x, y) = (r2(cx - w / 2.0), r2(cy - h / 2.0));
+        }
+        r
+    };
+    Ok(CoverItem { kind, x, y, w, h, rot, name: e.get("name").and_then(Value::as_str).unwrap_or("").to_string(), layer: f("layer").max(0.0) as usize })
 }
 
 // ------------------------------------------------------------------ calques
@@ -1390,6 +1450,21 @@ pub fn snap_rect(handle: u8, r: (f64, f64, f64, f64), xs: &[f64], ys: &[f64], th
 /// Aligne les elements `sel` (indices) : avec au moins deux elements, par rapport a leur cadre englobant ; avec un seul, par rapport
 /// a la feuille rognee `page` (largeur, hauteur en mm). Repartition : au moins trois elements. Renvoie vrai si quelque chose a bouge.
 pub fn align_cover(items: &mut [CoverItem], sel: &[usize], op: crate::editor::ItemAlign, page: (f64, f64)) -> bool {
+    // elements tournes : alignes par le rectangle qui les englobe (le cadre suit le meme decalage)
+    let angle = |it: &CoverItem| if it.line_ends().is_some() { 0.0 } else { it.rot };
+    if !items.iter().any(|it| crate::rotate::is_rotated(angle(it))) { return align_frames(items, sel, op, page); }
+    let bb = |it: &CoverItem| crate::rotate::bbox((it.x, it.y, it.w, it.h), angle(it));
+    let mut boxes: Vec<CoverItem> = items.iter().map(|it| { let mut b = it.clone(); (b.x, b.y, b.w, b.h) = bb(it); b.rot = 0.0; b }).collect();
+    let moved = align_frames(&mut boxes, sel, op, page);
+    let r = |v: f64| (v * 100.0).round() / 100.0;
+    for (it, b) in items.iter_mut().zip(&boxes) {
+        let (bx, by, _, _) = bb(it);
+        if (b.x - bx).abs() > 1e-9 || (b.y - by).abs() > 1e-9 { it.x = r(it.x + b.x - bx); it.y = r(it.y + b.y - by); }
+    }
+    moved
+}
+
+fn align_frames(items: &mut [CoverItem], sel: &[usize], op: crate::editor::ItemAlign, page: (f64, f64)) -> bool {
     use crate::editor::ItemAlign as A;
     let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < items.len()).collect();
     idx.sort_unstable();

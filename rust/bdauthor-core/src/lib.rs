@@ -44,6 +44,7 @@ pub mod playback;
 pub mod project;
 pub mod png;
 pub mod reader;
+pub mod rotate;
 pub mod style;
 pub mod subtitle;
 pub mod timecode;
