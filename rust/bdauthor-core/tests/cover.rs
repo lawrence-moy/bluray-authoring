@@ -762,3 +762,70 @@ fn history_checkpoint_starts_a_new_step() {
     assert!(h.redo(&mut s) && h.redo(&mut s));
     assert_eq!(s, "abc d");
 }
+
+#[test]
+fn chapter_table_round_trips_and_lists_the_disc_chapters() {
+    use bdauthor_core::cover::{ChapterField, ChapterTable, CoverDecor};
+    let mut m = ProjectModel::default();
+    for f in ["a.mkv", "b.mkv"] { m.videos.push(bdauthor_core::model::VideoEntry::new(f)); }
+    m.videos[1].add_chapter(0.0, "Ouverture");
+    m.videos[1].add_chapter(605.4, "");
+    m.videos[1].add_chapter(3725.0, "Final");
+    let t = ChapterTable { video: Some(1), fields: vec![ChapterField::Number, ChapterField::Name, ChapterField::Time], header_fill: Some([9, 8, 7]), ..ChapterTable::default() };
+    m.cover.items.push(CoverItem { kind: CoverKind::ChapterTable { table: t.clone() }, x: 10.0, y: 20.0, w: 60.0, h: 20.0, rot: 0.0, name: String::new(), layer: 0 });
+    let back = Cover::from_value(Some(&m.cover.to_value().unwrap())).unwrap();
+    assert_eq!(back.items[0].kind, CoverKind::ChapterTable { table: t.clone() });
+    // valeurs : nom par defaut du chapitre sans nom, instants tous en h:mm:ss (le dernier passe l'heure)
+    let mut d = std::collections::HashMap::new();
+    d.insert("b.mkv".to_string(), 4000.0);
+    let mut vars = m.cover_info_vars(&d, &Default::default());
+    vars.insert(chapter_label_key(ChapterField::Name), "Chapitre".to_string());
+    assert_eq!(t.blocks(&vars), vec![vec![
+        vec![("number".to_string(), true), ("Chapitre".to_string(), true), ("time".to_string(), true)],
+        vec![("1".to_string(), false), ("Ouverture".to_string(), false), ("0:00:00".to_string(), false)],
+        vec![("2".to_string(), false), ("Chapitre 2".to_string(), false), ("0:10:05".to_string(), false)],
+        vec![("3".to_string(), false), ("Final".to_string(), false), ("1:02:05".to_string(), false)],
+    ]]);
+    let lay = m.cover.layout_with(300, Path::new("."), &vars);
+    let texts = lay.items.iter().filter(|(d, _)| matches!(d, CoverDecor::Text { .. })).count();
+    assert_eq!(texts, 12);
+    assert_eq!(lay.items.iter().filter(|(d, _)| matches!(d, CoverDecor::Shape { fill: Some([9, 8, 7]), .. })).count(), 3);
+    // sans chapitres (video 1) : rien n'est dessine
+    if let CoverKind::ChapterTable { table } = &mut m.cover.items[0].kind { table.video = Some(0); }
+    assert!(m.cover.layout_with(300, Path::new("."), &vars).items.is_empty());
+}
+
+#[test]
+fn chapter_table_splits_into_blocks() {
+    use bdauthor_core::cover::{chapter_count_key, chapter_key, ChapterField, ChapterTable, CoverDecor};
+    let mut vars = std::collections::BTreeMap::new();
+    vars.insert(chapter_count_key(0), "5".to_string());
+    for k in 0..5 { vars.insert(chapter_key(0, k, ChapterField::Time), format!("{k}:00")); }
+    let t = ChapterTable { fields: vec![ChapterField::Number, ChapterField::Time], header: false, columns: 2, ..ChapterTable::default() };
+    let b = t.blocks(&vars);
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0].len(), 3);
+    assert_eq!(b[1][2], vec![(String::new(), false), (String::new(), false)], "bloc plus court complete de cases vides");
+    // plus de blocs que de chapitres : un chapitre par bloc au plus
+    assert_eq!(ChapterTable { columns: 8, ..t.clone() }.blocks(&vars).len(), 5);
+    // les deux blocs se partagent la largeur du cadre, sans se chevaucher
+    let mut c = Cover::default();
+    c.items.push(CoverItem { kind: CoverKind::ChapterTable { table: t }, x: 0.0, y: 0.0, w: 50.0, h: 15.0, rot: 0.0, name: String::new(), layer: 0 });
+    let lay = c.layout_with(300, Path::new("."), &vars);
+    let xs: Vec<(i32, i32)> = lay.items.iter().filter_map(|(d, _)| match d { CoverDecor::Text { text, x, w, .. } if text == "1" || text == "4" => Some((*x, *w)), _ => None }).collect();
+    assert_eq!(xs.len(), 2);
+    assert!(xs[0].0 + xs[0].1 < xs[1].0);
+}
+
+#[test]
+fn chapter_table_video_follows_swaps_and_removals() {
+    use bdauthor_core::cover::ChapterTable;
+    let mut m = ProjectModel::default();
+    for f in ["a.mkv", "b.mkv"] { m.videos.push(bdauthor_core::model::VideoEntry::new(f)); }
+    m.cover.items.push(CoverItem { kind: CoverKind::ChapterTable { table: ChapterTable { video: Some(1), ..ChapterTable::default() } }, x: 0.0, y: 0.0, w: 50.0, h: 10.0, rot: 0.0, name: String::new(), layer: 0 });
+    let vid = |m: &ProjectModel| match &m.cover.items[0].kind { CoverKind::ChapterTable { table } => table.video, _ => unreachable!() };
+    m.swap_videos(0, 1);
+    assert_eq!(vid(&m), Some(0));
+    m.remove_video(0);
+    assert_eq!(vid(&m), None);
+}

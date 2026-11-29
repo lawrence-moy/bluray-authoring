@@ -106,6 +106,9 @@ pub enum CoverKind {
     /// tableau des informations d'une ou plusieurs videos (duree, langues, sous-titres, format, son) ; les valeurs viennent de
     /// `vars` (cles `info_key`, voir `ProjectModel::cover_info_vars`)
     InfoTable { table: InfoTable },
+    /// liste des chapitres d'une video (numero, nom, instant) ; les valeurs viennent de `vars` (cles `chapter_key`, voir
+    /// `ProjectModel::cover_info_vars`)
+    ChapterTable { table: ChapterTable },
     /// code-barres lineaire (voir `barcode`) : une barre = un rectangle
     Barcode { code: BarcodeSpec },
 }
@@ -261,52 +264,175 @@ impl InfoTable {
         }
     }
 
-    /// Dessin du tableau dans le cadre (x, y, w, h) en pixels : fonds des intitules, textes, puis grille. Les colonnes sont
-    /// proportionnelles a leur texte le plus long ; un texte trop long est reduit pour tenir dans sa case.
+    fn look(&self) -> TableLook<'_> {
+        TableLook { size_pt: self.size_pt, color: self.color, header_color: self.header_color, header_bold: self.header_bold, header_fill: self.header_fill,
+            fill: self.fill, grid: self.grid, grid_mm: self.grid_mm, font: &self.font, align: self.align }
+    }
+
+    fn decors(&self, r: (i32, i32, i32, i32), dpi: u32, vars: &BTreeMap<String, String>, base: &Path) -> Vec<CoverDecor> {
+        grid_decors(&self.cells(vars), &self.look(), r, dpi, base)
+    }
+}
+
+/// Apparence commune des tableaux de jaquette (informations, chapitres).
+struct TableLook<'a> {
+    size_pt: f64,
+    color: [u8; 3],
+    header_color: [u8; 3],
+    header_bold: bool,
+    header_fill: Option<[u8; 3]>,
+    fill: Option<[u8; 3]>,
+    grid: Option<[u8; 3]>,
+    grid_mm: f64,
+    font: &'a str,
+    align: Align,
+}
+
+/// Dessin d'un tableau dans le cadre (x, y, w, h) en pixels : fonds des intitules, textes, puis grille. Les colonnes sont
+/// proportionnelles a leur texte le plus long ; un texte trop long est reduit pour tenir dans sa case.
+fn grid_decors(cells: &[Vec<(String, bool)>], t: &TableLook, (x, y, w, h): (i32, i32, i32, i32), dpi: u32, base: &Path) -> Vec<CoverDecor> {
+    let (nr, nc) = (cells.len(), cells.first().map_or(0, |r| r.len()));
+    if nr == 0 || nc == 0 || w < 2 || h < 2 { return vec![]; }
+    let weight: Vec<f64> = (0..nc).map(|c| cells.iter().map(|r| r.get(c).map_or(0, |e| e.0.chars().count())).max().unwrap_or(0).max(3) as f64 + 2.0).collect();
+    let total: f64 = weight.iter().sum();
+    // bords des colonnes et des lignes, au pixel pres et sans trou
+    let mut xs = vec![x];
+    let mut acc = 0.0;
+    for wt in &weight { acc += wt; xs.push(x + (w as f64 * acc / total).round() as i32); }
+    let ys: Vec<i32> = (0..=nr).map(|r| y + (h as f64 * r as f64 / nr as f64).round() as i32).collect();
+    let size = ((t.size_pt / 72.0 * dpi as f64).round() as i32).max(1);
+    let pad = (size / 3).max(1);
+    let font = if t.font.is_empty() || Path::new(t.font).is_absolute() { t.font.to_string() } else if base.join(t.font).is_file() { base.join(t.font).to_string_lossy().into_owned() } else { t.font.to_string() };
+    let mut out = Vec::new();
+    let stroke_px = mm_px(t.grid_mm, dpi).max(1);
+    // fonds : intitules et autres cases ont chacun le leur
+    for (r, row) in cells.iter().enumerate() {
+        for (c, (_, head)) in row.iter().enumerate().take(nc) {
+            let Some(fill) = (if *head { t.header_fill } else { t.fill }) else { continue };
+            out.push(CoverDecor::Shape { shape: ShapeKind::Rect, x: xs[c], y: ys[r], w: xs[c + 1] - xs[c], h: ys[r + 1] - ys[r], fill: Some(fill), stroke: None, stroke_px: 0, radius_px: 0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None, alpha: 1.0 });
+        }
+    }
+    for (r, row) in cells.iter().enumerate() {
+        for (c, (text, head)) in row.iter().enumerate().take(nc) {
+            if text.is_empty() { continue; }
+            let (cw, ch) = (xs[c + 1] - xs[c] - 2 * pad, ys[r + 1] - ys[r]);
+            if cw < 1 || ch < 1 { continue; }
+            out.push(CoverDecor::Text { text: text.clone(), x: xs[c] + pad, y: ys[r], w: cw, h: ch, size, size_f: size as f32, w_f: cw as f32, color: if *head { t.header_color } else { t.color }, align: t.align, font: font.clone(),
+                valign: VAlign::Middle, spacing: 1.0, outline: 0, outline_color: [0, 0, 0], shadow: 0, shadow_color: [0, 0, 0], autofit: true, bold: *head && t.header_bold, italic: false, justify: false, spans: vec![] });
+        }
+    }
+    if let Some(g) = t.grid {
+        let line = |x: i32, y: i32, w: i32, h: i32| CoverDecor::Shape { shape: ShapeKind::Line, x, y, w, h, fill: None, stroke: Some(g), stroke_px, radius_px: 0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None, alpha: 1.0 };
+        // traits a l'interieur du cadre : les bords exterieurs sont decales d'un demi-trait
+        let half = stroke_px / 2;
+        for (k, &yy) in ys.iter().enumerate() {
+            let yy = if k == 0 { yy + half } else if k == nr { yy - half - stroke_px % 2 } else { yy };
+            out.push(line(x, yy, w, 0));
+        }
+        for (k, &xx) in xs.iter().enumerate() {
+            let xx = if k == 0 { xx + half } else if k == nc { xx - half - stroke_px % 2 } else { xx };
+            out.push(line(xx, y, 0, h));
+        }
+    }
+    out
+}
+
+/// Colonne d'une liste de chapitres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChapterField { Number, Name, Time }
+
+impl ChapterField {
+    pub const ALL: [ChapterField; 3] = [ChapterField::Number, ChapterField::Name, ChapterField::Time];
+    pub fn name(self) -> &'static str { match self { ChapterField::Number => "number", ChapterField::Name => "name", ChapterField::Time => "time" } }
+    pub fn from_name(s: &str) -> Option<ChapterField> { ChapterField::ALL.into_iter().find(|f| f.name() == s) }
+}
+
+/// Cle de `vars` du nombre de chapitres (sur le disque) de la video de rang `video`.
+pub fn chapter_count_key(video: usize) -> String { format!("@chap:{video}:count") }
+/// Cle de `vars` du nom (`ChapterField::Name`) ou de l'instant (`ChapterField::Time`) du chapitre `k` (0 = le premier) de `video`.
+pub fn chapter_key(video: usize, k: usize, field: ChapterField) -> String { format!("@chap:{video}:{k}:{}", field.name()) }
+/// Cle de `vars` de l'intitule d'une colonne de la liste des chapitres (dans la langue de l'interface).
+pub fn chapter_label_key(field: ChapterField) -> String { format!("@chap:label:{}", field.name()) }
+
+/// Liste des chapitres d'une video : une ligne par chapitre du disque (numero, nom, instant), dans l'ordre du film.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterTable {
+    /// video dont on montre les chapitres ; `None` : a choisir (rien n'est dessine)
+    pub video: Option<usize>,
+    /// colonnes montrees, dans l'ordre
+    pub fields: Vec<ChapterField>,
+    /// ligne des intitules
+    pub header: bool,
+    /// nombre de blocs cote a cote (une longue liste repartie sur plusieurs tableaux, de haut en bas puis de gauche a droite)
+    pub columns: usize,
+    pub size_pt: f64,
+    pub color: [u8; 3],
+    pub header_color: [u8; 3],
+    pub header_bold: bool,
+    pub header_fill: Option<[u8; 3]>,
+    pub fill: Option<[u8; 3]>,
+    pub grid: Option<[u8; 3]>,
+    pub grid_mm: f64,
+    pub font: String,
+    pub align: Align,
+}
+
+impl Default for ChapterTable {
+    fn default() -> Self {
+        ChapterTable { video: Some(0), fields: ChapterField::ALL.to_vec(), header: true, columns: 1, size_pt: 7.0, color: [255, 255, 255],
+            header_color: [255, 255, 255], header_bold: true, header_fill: None, fill: None, grid: None, grid_mm: 0.15, font: String::new(), align: Align::Left }
+    }
+}
+
+impl ChapterTable {
+    fn look(&self) -> TableLook<'_> {
+        TableLook { size_pt: self.size_pt, color: self.color, header_color: self.header_color, header_bold: self.header_bold, header_fill: self.header_fill,
+            fill: self.fill, grid: self.grid, grid_mm: self.grid_mm, font: &self.font, align: self.align }
+    }
+
+    /// Nombre de chapitres de la video montree (0 : pas de video, moins de 2 chapitres, ou duree encore inconnue pour des
+    /// chapitres automatiques).
+    pub fn count(&self, vars: &BTreeMap<String, String>) -> usize {
+        self.video.and_then(|v| vars.get(&chapter_count_key(v))).and_then(|c| c.parse().ok()).unwrap_or(0)
+    }
+
+    /// Cellules de chaque bloc (voir `columns`), ligne par ligne, avec pour chacune son type (intitule ?). Les chapitres sont
+    /// repartis de haut en bas puis de gauche a droite, chaque bloc avec sa ligne d'intitules ; le dernier bloc, plus court, est
+    /// complete de cases vides (memes hauteurs de ligne partout).
+    pub fn blocks(&self, vars: &BTreeMap<String, String>) -> Vec<Vec<Vec<(String, bool)>>> {
+        let (Some(v), n) = (self.video, self.count(vars)) else { return vec![] };
+        if n == 0 || self.fields.is_empty() { return vec![]; }
+        let label = |f: ChapterField| vars.get(&chapter_label_key(f)).cloned().unwrap_or_else(|| f.name().to_string());
+        let val = |k: usize, f: ChapterField| match f {
+            ChapterField::Number => (k + 1).to_string(),
+            _ => vars.get(&chapter_key(v, k, f)).cloned().unwrap_or_default(),
+        };
+        let per = n.div_ceil(self.columns.clamp(1, n));
+        let cols = n.div_ceil(per);
+        (0..cols).map(|b| {
+            let mut rows: Vec<Vec<(String, bool)>> = Vec::new();
+            if self.header { rows.push(self.fields.iter().map(|&f| (label(f), true)).collect()); }
+            for k in b * per..(b + 1) * per {
+                rows.push(self.fields.iter().map(|&f| (if k < n { val(k, f) } else { String::new() }, false)).collect());
+            }
+            rows
+        }).collect()
+    }
+
+    /// Dessin : les blocs cote a cote, de largeurs egales, separes de 2 mm.
     fn decors(&self, (x, y, w, h): (i32, i32, i32, i32), dpi: u32, vars: &BTreeMap<String, String>, base: &Path) -> Vec<CoverDecor> {
-        let cells = self.cells(vars);
-        let (nr, nc) = (cells.len(), cells.first().map_or(0, |r| r.len()));
-        if nr == 0 || nc == 0 || w < 2 || h < 2 { return vec![]; }
-        let weight: Vec<f64> = (0..nc).map(|c| cells.iter().map(|r| r[c].0.chars().count()).max().unwrap_or(0).max(3) as f64 + 2.0).collect();
-        let total: f64 = weight.iter().sum();
-        // bords des colonnes et des lignes, au pixel pres et sans trou
-        let mut xs = vec![x];
-        let mut acc = 0.0;
-        for wt in &weight { acc += wt; xs.push(x + (w as f64 * acc / total).round() as i32); }
-        let ys: Vec<i32> = (0..=nr).map(|r| y + (h as f64 * r as f64 / nr as f64).round() as i32).collect();
-        let size = ((self.size_pt / 72.0 * dpi as f64).round() as i32).max(1);
-        let pad = (size / 3).max(1);
-        let font = if self.font.is_empty() || Path::new(&self.font).is_absolute() { self.font.clone() } else if base.join(&self.font).is_file() { base.join(&self.font).to_string_lossy().into_owned() } else { self.font.clone() };
+        let blocks = self.blocks(vars);
+        let nb = blocks.len() as i32;
+        if nb == 0 { return vec![]; }
+        let gap = if nb > 1 { mm_px(2.0, dpi).min(w / (4 * nb)) } else { 0 };
+        let inner = (w - gap * (nb - 1)) as f64;
+        let look = self.look();
         let mut out = Vec::new();
-        let stroke_px = mm_px(self.grid_mm, dpi).max(1);
-        // fonds : intitules et autres cases ont chacun le leur
-        for (r, row) in cells.iter().enumerate() {
-            for (c, (_, head)) in row.iter().enumerate() {
-                let Some(fill) = (if *head { self.header_fill } else { self.fill }) else { continue };
-                out.push(CoverDecor::Shape { shape: ShapeKind::Rect, x: xs[c], y: ys[r], w: xs[c + 1] - xs[c], h: ys[r + 1] - ys[r], fill: Some(fill), stroke: None, stroke_px: 0, radius_px: 0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None, alpha: 1.0 });
-            }
-        }
-        for (r, row) in cells.iter().enumerate() {
-            for (c, (text, head)) in row.iter().enumerate() {
-                if text.is_empty() { continue; }
-                let (cw, ch) = (xs[c + 1] - xs[c] - 2 * pad, ys[r + 1] - ys[r]);
-                if cw < 1 || ch < 1 { continue; }
-                out.push(CoverDecor::Text { text: text.clone(), x: xs[c] + pad, y: ys[r], w: cw, h: ch, size, size_f: size as f32, w_f: cw as f32, color: if *head { self.header_color } else { self.color }, align: self.align, font: font.clone(),
-                    valign: VAlign::Middle, spacing: 1.0, outline: 0, outline_color: [0, 0, 0], shadow: 0, shadow_color: [0, 0, 0], autofit: true, bold: *head && self.header_bold, italic: false, justify: false, spans: vec![] });
-            }
-        }
-        if let Some(g) = self.grid {
-            let line = |x: i32, y: i32, w: i32, h: i32| CoverDecor::Shape { shape: ShapeKind::Line, x, y, w, h, fill: None, stroke: Some(g), stroke_px, radius_px: 0, flip: false, style: LineStyle::Solid, arrow: LineArrow::None, alpha: 1.0 };
-            // traits a l'interieur du cadre : les bords exterieurs sont decales d'un demi-trait
-            let half = stroke_px / 2;
-            for (k, &yy) in ys.iter().enumerate() {
-                let yy = if k == 0 { yy + half } else if k == nr { yy - half - stroke_px % 2 } else { yy };
-                out.push(line(x, yy, w, 0));
-            }
-            for (k, &xx) in xs.iter().enumerate() {
-                let xx = if k == 0 { xx + half } else if k == nc { xx - half - stroke_px % 2 } else { xx };
-                out.push(line(xx, y, 0, h));
-            }
+        for (b, cells) in blocks.iter().enumerate() {
+            let b = b as i32;
+            let x0 = x + (inner * b as f64 / nb as f64).round() as i32 + gap * b;
+            let x1 = x + (inner * (b + 1) as f64 / nb as f64).round() as i32 + gap * b;
+            out.extend(grid_decors(cells, &look, (x0, y, x1 - x0, h), dpi, base));
         }
         out
     }
@@ -596,7 +722,7 @@ fn item_decor_px(it: &CoverItem, b: i32, dpi: u32, base: &Path, vars: &BTreeMap<
                 let p = vars.get(&frame_key(frame)?)?;
                 CoverDecor::Image { path: PathBuf::from(p), x, y, w: iw, h: ih }
             }
-            CoverKind::InfoTable { .. } | CoverKind::Barcode { .. } => return None,
+            CoverKind::InfoTable { .. } | CoverKind::ChapterTable { .. } | CoverKind::Barcode { .. } => return None,
             CoverKind::Shape { shape, fill, stroke, stroke_mm, radius_mm, flip, style, arrow } => {
                 CoverDecor::Shape { flip: *flip, style: *style, arrow: *arrow, shape: *shape, x, y, w: iw, h: ih, fill: *fill, stroke: *stroke, stroke_px: if stroke.is_some() { mm_px(*stroke_mm, dpi).max(1) } else { 0 }, radius_px: mm_px(*radius_mm, dpi).max(0), alpha: 1.0 }
             }
@@ -715,6 +841,11 @@ impl Cover {
             match &it.kind {
                 // un tableau : plusieurs dessins, tournes ensemble autour du centre du tableau
                 CoverKind::InfoTable { table } => {
+                    let r = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
+                    let sp = item_spin(it, b, dpi);
+                    items.extend(table.decors(r, dpi, vars, base).into_iter().map(|d| (d, sp)));
+                }
+                CoverKind::ChapterTable { table } => {
                     let r = (b + mm_px(it.x, dpi), b + mm_px(it.y, dpi), mm_px(it.w, dpi).max(1), mm_px(it.h, dpi).max(1));
                     let sp = item_spin(it, b, dpi);
                     items.extend(table.decors(r, dpi, vars, base).into_iter().map(|d| (d, sp)));
@@ -1207,6 +1338,23 @@ fn item_to_value(it: &CoverItem) -> Value {
             if !t.font.is_empty() { e.push(("font".into(), Value::Str(t.font.clone()))); }
             e.push(("align".into(), Value::Str(t.align.name().into())));
         }
+        CoverKind::ChapterTable { table: t } => {
+            e.push(("type".into(), Value::Str("liste_chapitres".into())));
+            if let Some(v) = t.video { e.push(("video".into(), n(v as f64 + 1.0))); }
+            e.push(("fields".into(), Value::Arr(t.fields.iter().map(|f| Value::Str(f.name().into())).collect())));
+            e.push(("header".into(), Value::Bool(t.header)));
+            if t.columns > 1 { e.push(("columns".into(), n(t.columns as f64))); }
+            e.push(("size_pt".into(), n(t.size_pt)));
+            e.push(("color".into(), color_hex(t.color)));
+            e.push(("header_color".into(), color_hex(t.header_color)));
+            e.push(("header_bold".into(), Value::Bool(t.header_bold)));
+            if let Some(c) = t.header_fill { e.push(("header_fill".into(), color_hex(c))); }
+            if let Some(c) = t.fill { e.push(("fill".into(), color_hex(c))); }
+            if let Some(c) = t.grid { e.push(("grid".into(), color_hex(c))); }
+            e.push(("grid_mm".into(), n(t.grid_mm)));
+            if !t.font.is_empty() { e.push(("font".into(), Value::Str(t.font.clone()))); }
+            e.push(("align".into(), Value::Str(t.align.name().into())));
+        }
         CoverKind::VideoImage { frame } => {
             e.push(("type".into(), Value::Str("image_video".into())));
             if let Some(v) = frame.video { e.push(("video".into(), n(v as f64 + 1.0))); }
@@ -1297,6 +1445,27 @@ fn item_from_value(e: &Value, k: usize, what: &str) -> Result<CoverItem, String>
                 fields: match e.get("fields") { Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).filter_map(InfoField::from_name).collect(), _ => d.fields.clone() },
                 header: b("header", d.header),
                 transpose: b("transpose", false),
+                size_pt: g("size_pt", d.size_pt).clamp(1.0, 200.0),
+                color: color_from(e.get("color"), d.color),
+                header_color: color_from(e.get("header_color"), d.header_color),
+                header_bold: b("header_bold", d.header_bold),
+                header_fill: e.get("header_fill").map(|v| color_from(Some(v), [0, 0, 0])),
+                fill: e.get("fill").map(|v| color_from(Some(v), [0, 0, 0])),
+                grid: e.get("grid").map(|v| color_from(Some(v), [255, 255, 255])),
+                grid_mm: g("grid_mm", d.grid_mm).clamp(0.05, 5.0),
+                font: e.get("font").and_then(Value::as_str).unwrap_or("").to_string(),
+                align: e.get("align").and_then(Value::as_str).and_then(Align::from_name).unwrap_or(d.align),
+            }
+        } },
+        Some("liste_chapitres") => CoverKind::ChapterTable { table: {
+            let d = ChapterTable::default();
+            let g = |k: &str, dv: f64| e.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(dv);
+            let b = |k: &str, dv: bool| e.get(k).and_then(Value::as_bool).unwrap_or(dv);
+            ChapterTable {
+                video: e.get("video").and_then(Value::as_f64).filter(|v| *v >= 1.0).map(|v| v as usize - 1),
+                fields: match e.get("fields") { Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).filter_map(ChapterField::from_name).collect(), _ => d.fields.clone() },
+                header: b("header", d.header),
+                columns: g("columns", 1.0).round().clamp(1.0, 8.0) as usize,
                 size_pt: g("size_pt", d.size_pt).clamp(1.0, 200.0),
                 color: color_from(e.get("color"), d.color),
                 header_color: color_from(e.get("header_color"), d.header_color),

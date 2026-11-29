@@ -24,6 +24,16 @@
   sur la mire ; reste à tester une vraie génération ; vérifier que
   `-strict:v strict` fait bien écrire les SEI buffering period par QSV, et que l'entrelacé passe. Puis graver un BD-RE.
 
+## Liste des chapitres de la jaquette (`cover::ChapterTable`)
+
+- Élément `CoverKind::ChapterTable`, clé JSON `liste_chapitres` : `video` (rang + 1, absent : à choisir), `fields` (`number`, `name`,
+  `time`), `header`, `columns` (blocs côte à côte, absent à 1), puis la même apparence que le tableau d'informations. Rendu commun
+  aux deux tableaux : `cover::grid_decors` (apparence `TableLook`) ; côté interface, `cover_ui::table_look_ui`.
+- Valeurs dans `vars` (`ProjectModel::cover_info_vars`) : `chapter_count_key(v)`, `chapter_key(v, k, Name|Time)` d'après
+  `VideoEntry::chapter_list` (chapitres du disque : 0 ajouté, noms par défaut « Chapitre N », automatiques si la durée est connue ;
+  moins de 2 : liste vide). Intitulés : `chapter_label_key` (langue de l'interface). Échange / retrait de vidéo suivis
+  (`remap_cover_videos`). Tests : `tests/cover.rs::chapter_table_*`.
+
 ## Rotation libre des éléments (`rotate.rs`)
 
 - Modèle commun aux deux éditeurs : le cadre reste celui de l'élément **à plat** (x, y, largeur, hauteur), plus un angle en

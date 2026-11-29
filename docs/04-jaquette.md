@@ -28,6 +28,7 @@ L'onglet **Jaquette** contient deux documents : la **Jaquette** du boîtier (feu
 | **+ Image…** | PNG, JPEG, SVG |
 | **+ Image de vidéo** | une image de l'une des vidéos du projet, choisie image par image (même fenêtre que dans l'éditeur de menus) ; un double-clic sur l'élément ouvre cette fenêtre |
 | **+ Tableau d'infos** | durée, langues, sous-titres, format et son des vidéos |
+| **+ Liste des chapitres** | tableau des chapitres d'une vidéo : numéro, nom et timecode |
 | **+ Code-barres** | Code 128, EAN-13, EAN-8 ou UPC-A |
 | **+ Rectangle**, **+ Ellipse**, **+ Ligne** | formes |
 
@@ -101,6 +102,18 @@ Vidéo, instant et **Choisir l'image…** : fenêtre de choix image par image av
 - Taille, couleurs, **fond des cases**, fond distinct des intitulés, **grille**, police.
 
 Les valeurs viennent du projet : la durée et le format dès que la vidéo a été lue ; les langues des pistes audio et des sous-titres ; le son d'après les formats choisis (Dolby Digital 2.0 ou 5.1, LPCM…).
+
+### Liste des chapitres
+
+> 📷 **Capture à faire — `img/jaquette-chapitres.png`** : liste des chapitres d'un film au dos de la jaquette, en deux blocs, avec son inspecteur.
+
+- **Vidéo** : celle dont on montre les chapitres (à la création : la première qui a des chapitres).
+- **Colonnes**, dans l'ordre choisi (**Monter** / **Descendre**) : **N°**, **Chapitre** (le nom), **Timecode** (instant de début).
+- **Intitulés** : une ligne avec le nom de chaque colonne.
+- **Blocs côte à côte** : une longue liste est répartie en plusieurs tableaux (de haut en bas, puis de gauche à droite), chacun avec ses intitulés.
+- Taille, couleurs, fond des cases, fond distinct des intitulés, grille, police : comme le tableau d'informations.
+
+Ce sont les chapitres du disque, tels que définis dans l'onglet **Chapitres** : le début du film est toujours le chapitre 1, un chapitre sans nom s'appelle « Chapitre N », et les chapitres automatiques apparaissent une fois la durée de la vidéo connue. Moins de 2 chapitres : rien n'est dessiné. Les timecodes sont en « m:ss », ou tous en « h:mm:ss » dès qu'un chapitre dépasse l'heure. La liste suit les modifications des chapitres.
 
 ### Code-barres
 

@@ -3,7 +3,7 @@
 use crate::i18n::{tr, trf};
 use crate::App;
 use bdauthor_core::barcode::{self, BarcodeKind};
-use bdauthor_core::cover::{CaseKind, InfoField, InfoTable, LineArrow, LineStyle, ShapeKind, VAlign, layer_state, layers_or_default, normalize_layers, Cover, CoverItem, CoverKind, CoverLayer, DiscLabel, SheetDoc, FIELDS, FORMATS};
+use bdauthor_core::cover::{CaseKind, ChapterField, ChapterTable, InfoField, InfoTable, LineArrow, LineStyle, ShapeKind, VAlign, layer_state, layers_or_default, normalize_layers, Cover, CoverItem, CoverKind, CoverLayer, DiscLabel, SheetDoc, FIELDS, FORMATS};
 use bdauthor_core::design::Align;
 use bdauthor_core::editor::ItemAlign;
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
@@ -217,6 +217,7 @@ fn item_label(it: &CoverItem, i: usize) -> String {
         CoverKind::VideoImage { frame } => trf!("{}. Video image {}", i + 1, frame.video.map_or("?".to_string(), |v| format!("V{}", v + 1))),
         CoverKind::Shape { shape, .. } => format!("{}. {}", i + 1, shape.label()),
         CoverKind::InfoTable { .. } => trf!("{}. Info table", i + 1),
+        CoverKind::ChapterTable { table } => trf!("{}. Chapter list {}", i + 1, table.video.map_or("?".to_string(), |v| format!("V{}", v + 1))),
         CoverKind::Barcode { code } => trf!("{}. Barcode {}", i + 1, code.kind.label()),
     }
 }
@@ -229,6 +230,7 @@ fn cover_kind_name(k: &CoverKind) -> &'static str {
         CoverKind::VideoImage { .. } => tr("Video image"),
         CoverKind::Shape { shape, .. } => shape.label(),
         CoverKind::InfoTable { .. } => tr("Info table"),
+        CoverKind::ChapterTable { .. } => tr("Chapter list"),
         CoverKind::Barcode { .. } => tr("Barcode"),
     }
 }
@@ -243,6 +245,81 @@ fn info_label(f: InfoField) -> &'static str {
         InfoField::Format => tr("Format"),
         InfoField::Sound => tr("Sound"),
     }
+}
+
+/// Intitule d'une colonne de la liste des chapitres (en-tete et reglages).
+fn chapter_label(f: ChapterField) -> &'static str {
+    match f {
+        ChapterField::Number => tr("No."),
+        ChapterField::Name => tr("Chapter"),
+        ChapterField::Time => tr("Timecode"),
+    }
+}
+
+/// References vers les reglages d'apparence d'un tableau de jaquette (informations, chapitres).
+struct TableLookMut<'a> {
+    size_pt: &'a mut f64,
+    color: &'a mut [u8; 3],
+    align: &'a mut Align,
+    header_color: &'a mut [u8; 3],
+    header_bold: &'a mut bool,
+    header_fill: &'a mut Option<[u8; 3]>,
+    fill: &'a mut Option<[u8; 3]>,
+    grid: &'a mut Option<[u8; 3]>,
+    grid_mm: &'a mut f64,
+    font: &'a mut String,
+}
+
+/// Reglages d'apparence d'un tableau (taille, couleurs, intitules, fonds, grille, police) ; rend vrai si l'un a change.
+/// `pick_font` : « Autre fichier… » a ete choisi (la fenetre de choix est ouverte par l'appelant).
+fn table_look_ui(ui: &mut egui::Ui, l: TableLookMut, renderer: Option<&bdauthor_render::FontRenderer>, base_dir: &std::path::Path, pick_font: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(tr("Size"));
+        changed |= ui.add(egui::DragValue::new(l.size_pt).range(3.0..=72.0).speed(0.2).suffix(" pt")).changed();
+        ui.label(tr("Color"));
+        changed |= crate::color_button(ui, l.color).changed();
+        egui::ComboBox::from_id_salt("jaquette_tableau_align").selected_text(l.align.name()).show_ui(ui, |ui| {
+            for a in [Align::Left, Align::Center, Align::Right] {
+                if ui.selectable_label(*l.align == a, a.name()).clicked() { *l.align = a; changed = true; }
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr("Headings"));
+        changed |= crate::color_button(ui, l.header_color).changed();
+        changed |= ui.toggle_value(l.header_bold, egui::RichText::new(tr("Bold")).strong()).changed();
+        let mut on = l.header_fill.is_some();
+        if ui.checkbox(&mut on, tr("Background")).changed() { *l.header_fill = if on { Some([40, 40, 40]) } else { None }; changed = true; }
+        if let Some(c) = l.header_fill.as_mut() { changed |= crate::color_button(ui, c).changed(); }
+    });
+    ui.horizontal(|ui| {
+        let mut on = l.fill.is_some();
+        if ui.checkbox(&mut on, tr("Cells background")).on_hover_text(tr("Background of the cells other than the headings")).changed() { *l.fill = if on { Some([20, 20, 20]) } else { None }; changed = true; }
+        if let Some(c) = l.fill.as_mut() { changed |= crate::color_button(ui, c).changed(); }
+    });
+    ui.horizontal(|ui| {
+        let mut on = l.grid.is_some();
+        if ui.checkbox(&mut on, tr("Grid")).changed() { *l.grid = if on { Some(*l.color) } else { None }; changed = true; }
+        if let Some(c) = l.grid.as_mut() {
+            changed |= crate::color_button(ui, c).changed();
+            changed |= ui.add(egui::DragValue::new(l.grid_mm).range(0.05..=2.0).speed(0.01).suffix(" mm")).changed();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr("Font"));
+        let shown = if l.font.is_empty() { tr("Default font").to_string() } else {
+            bdauthor_render::font_choices().into_iter().find(|(_, f)| f == l.font).map(|(n, _)| n).unwrap_or_else(|| l.font.clone())
+        };
+        egui::ComboBox::from_id_salt("jaquette_tableau_police").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+            if ui.selectable_label(l.font.is_empty(), tr("Default font")).clicked() { l.font.clear(); changed = true; }
+            for (label, file) in bdauthor_render::font_choices() {
+                if font_entry(ui, renderer, base_dir, &label, &file, *l.font == file).clicked() { *l.font = file; changed = true; }
+            }
+            if ui.button(tr("Other file…")).clicked() { *pick_font = true; ui.close_menu(); }
+        });
+    });
+    changed
 }
 
 /// Annee en cours (UTC).
@@ -515,6 +592,7 @@ impl App {
         // tableaux d'informations : valeurs de chaque video et intitules dans la langue de l'interface
         v.extend(self.model.cover_info_vars(&self.durations, &self.video_sizes));
         for f in InfoField::ALL { v.insert(bdauthor_core::cover::info_label_key(f), info_label(f).to_string()); }
+        for f in ChapterField::ALL { v.insert(bdauthor_core::cover::chapter_label_key(f), chapter_label(f).to_string()); }
         for (k, (_, p)) in &self.cover_frames.ready { v.insert(k.clone(), p.to_string_lossy().into_owned()); }
         v
     }
@@ -917,6 +995,17 @@ impl App {
                 self.cover_select_only(Some(doc.items().len() - 1));
                 changed = true;
             }
+            if ui.add_enabled(!self.model.videos.is_empty(), egui::Button::new(tr("+ Chapter list"))).on_hover_text(tr("Table of the chapters of a video: number, name and timecode, as on the disc")).clicked() {
+                // la premiere video qui a des chapitres sur le disque
+                let counts: Vec<usize> = self.model.videos.iter().map(|v| v.chapter_list(self.durations.get(&v.file).copied()).len()).collect();
+                let v = counts.iter().position(|&c| c > 0).unwrap_or(0);
+                let w = (tw * 0.35).min(90.0);
+                let h = (4.5 * (counts[v] as f64 + 1.0)).clamp(12.0, (th - 20.0).max(12.0));
+                let it = CoverItem { kind: CoverKind::ChapterTable { table: ChapterTable { video: Some(v), ..ChapterTable::default() } }, x: 8.0, y: 10.0, w, h, rot: 0.0, name: String::new(), layer: active };
+                doc.items_mut().push(it);
+                self.cover_select_only(Some(doc.items().len() - 1));
+                changed = true;
+            }
             if ui.button(tr("+ Barcode")).on_hover_text(tr("Barcode (Code 128, EAN-13, EAN-8 or UPC-A), drawn as vector bars")).clicked() {
                 let w = (tw * 0.3).min(60.0);
                 let mut it = CoverItem { kind: CoverKind::Barcode { code: Default::default() }, x: (tw - w) / 2.0, y: (th * 0.7).min((th - 20.0).max(0.0)), w, h: w * 0.5, rot: 0.0, name: String::new(), layer: active };
@@ -1206,52 +1295,52 @@ impl App {
                     changed |= ui.checkbox(&mut t.header, tr("Headings")).on_hover_text(tr("Row (or column) with the name of each information")).changed();
                     changed |= ui.checkbox(&mut t.transpose, tr("One row per information")).on_hover_text(tr("Swaps rows and columns: one column per video (handy for a single video: heading | value)")).changed();
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Size"));
-                    changed |= ui.add(egui::DragValue::new(&mut t.size_pt).range(3.0..=72.0).speed(0.2).suffix(" pt")).changed();
-                    ui.label(tr("Color"));
-                    changed |= crate::color_button(ui, &mut t.color).changed();
-                    egui::ComboBox::from_id_salt("jaquette_tableau_align").selected_text(t.align.name()).show_ui(ui, |ui| {
-                        for a in [Align::Left, Align::Center, Align::Right] {
-                            if ui.selectable_label(t.align == a, a.name()).clicked() { t.align = a; changed = true; }
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Headings"));
-                    changed |= crate::color_button(ui, &mut t.header_color).changed();
-                    changed |= ui.toggle_value(&mut t.header_bold, egui::RichText::new(tr("Bold")).strong()).changed();
-                    let mut on = t.header_fill.is_some();
-                    if ui.checkbox(&mut on, tr("Background")).changed() { t.header_fill = if on { Some([40, 40, 40]) } else { None }; changed = true; }
-                    if let Some(c) = &mut t.header_fill { changed |= crate::color_button(ui, c).changed(); }
-                });
-                ui.horizontal(|ui| {
-                    let mut on = t.fill.is_some();
-                    if ui.checkbox(&mut on, tr("Cells background")).on_hover_text(tr("Background of the cells other than the headings")).changed() { t.fill = if on { Some([20, 20, 20]) } else { None }; changed = true; }
-                    if let Some(c) = &mut t.fill { changed |= crate::color_button(ui, c).changed(); }
-                });
-                ui.horizontal(|ui| {
-                    let mut on = t.grid.is_some();
-                    if ui.checkbox(&mut on, tr("Grid")).changed() { t.grid = if on { Some(t.color) } else { None }; changed = true; }
-                    if let Some(c) = &mut t.grid {
-                        changed |= crate::color_button(ui, c).changed();
-                        changed |= ui.add(egui::DragValue::new(&mut t.grid_mm).range(0.05..=2.0).speed(0.01).suffix(" mm")).changed();
+                changed |= table_look_ui(ui, TableLookMut { size_pt: &mut t.size_pt, color: &mut t.color, align: &mut t.align, header_color: &mut t.header_color, header_bold: &mut t.header_bold,
+                    header_fill: &mut t.header_fill, fill: &mut t.fill, grid: &mut t.grid, grid_mm: &mut t.grid_mm, font: &mut t.font }, self.renderer.as_ref().ok(), &base_dir, &mut pick_font);
+                crate::help(ui, tr("The values come from the project: duration and format once the video has been read, languages of the audio tracks and of the subtitles, sound of the disc (Dolby Digital 2.0). Column widths follow their content; a text that is too long is reduced to fit its cell."));
+            }
+            CoverKind::ChapterTable { table: t } => {
+                let vname = |v: usize| trf!("Video {}. {}", v + 1, vlabels.get(v).cloned().unwrap_or_default());
+                let shown = match t.video { Some(v) if v < vlabels.len() => vname(v), _ => tr("(no video: to choose)").to_string() };
+                egui::ComboBox::from_label(tr("Video")).selected_text(shown).show_ui(ui, |ui| {
+                    for v in 0..vlabels.len() {
+                        if ui.selectable_label(t.video == Some(v), vname(v)).clicked() { t.video = Some(v); changed = true; }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Font"));
-                    let shown = if t.font.is_empty() { tr("Default font").to_string() } else {
-                        bdauthor_render::font_choices().into_iter().find(|(_, f)| *f == t.font).map(|(l, _)| l).unwrap_or_else(|| t.font.clone())
-                    };
-                    egui::ComboBox::from_id_salt("jaquette_tableau_police").selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        if ui.selectable_label(t.font.is_empty(), tr("Default font")).clicked() { t.font.clear(); changed = true; }
-                        for (label, file) in bdauthor_render::font_choices() {
-                            if font_entry(ui, self.renderer.as_ref().ok(), &base_dir, &label, &file, t.font == file).clicked() { t.font = file; changed = true; }
+                let n = t.video.and_then(|v| self.model.videos.get(v)).map_or(0, |e| e.chapter_list(self.durations.get(&e.file).copied()).len());
+                ui.label(egui::RichText::new(if n == 0 { tr("No chapters on the disc for this video (at least 2 are needed; automatic chapters appear once the video has been read).").to_string() } else { trf!("{} chapters", n) }).weak());
+                // colonnes, dans l'ordre
+                ui.label(tr("Columns (in this order)"));
+                let mut order: Vec<ChapterField> = t.fields.clone();
+                order.extend(ChapterField::ALL.into_iter().filter(|f| !t.fields.contains(f)));
+                let mut fields_op: Option<(usize, bool)> = None;
+                for f in order {
+                    ui.horizontal(|ui| {
+                        let pos = t.fields.iter().position(|x| *x == f);
+                        let mut on = pos.is_some();
+                        if ui.checkbox(&mut on, chapter_label(f)).changed() {
+                            if on { t.fields.push(f); } else { t.fields.retain(|x| *x != f); }
+                            changed = true;
                         }
-                        if ui.button(tr("Other file…")).clicked() { pick_font = true; ui.close_menu(); }
+                        if let Some(k) = pos {
+                            if ui.add_enabled(k > 0, egui::Button::new(ico("⬆")).small()).on_hover_text(tr("Move up")).clicked() { fields_op = Some((k, true)); }
+                            if ui.add_enabled(k + 1 < t.fields.len(), egui::Button::new(ico("⬇")).small()).on_hover_text(tr("Move down")).clicked() { fields_op = Some((k, false)); }
+                        }
                     });
+                }
+                if let Some((k, up)) = fields_op {
+                    if up { t.fields.swap(k, k - 1); } else { t.fields.swap(k, k + 1); }
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut t.header, tr("Headings")).on_hover_text(tr("Row with the name of each column")).changed();
+                    ui.label(tr("Blocks side by side"));
+                    changed |= ui.add(egui::DragValue::new(&mut t.columns).range(1..=8).speed(0.05))
+                        .on_hover_text(tr("Splits a long list into several tables side by side (top to bottom, then left to right)")).changed();
                 });
-                crate::help(ui, tr("The values come from the project: duration and format once the video has been read, languages of the audio tracks and of the subtitles, sound of the disc (Dolby Digital 2.0). Column widths follow their content; a text that is too long is reduced to fit its cell."));
+                changed |= table_look_ui(ui, TableLookMut { size_pt: &mut t.size_pt, color: &mut t.color, align: &mut t.align, header_color: &mut t.header_color, header_bold: &mut t.header_bold,
+                    header_fill: &mut t.header_fill, fill: &mut t.fill, grid: &mut t.grid, grid_mm: &mut t.grid_mm, font: &mut t.font }, self.renderer.as_ref().ok(), &base_dir, &mut pick_font);
+                crate::help(ui, tr("The chapters of the disc for this video, in the order of the film, with their name (or “Chapitre N”) and their start time. They follow the changes made in the Chapters tab. Row heights share the frame; a text that is too long is reduced to fit its cell."));
             }
             CoverKind::Barcode { code: c } => {
                 ui.horizontal(|ui| {
@@ -1379,6 +1468,7 @@ impl App {
                 match &mut doc.items_mut()[i].kind {
                     CoverKind::Text { font, .. } => { *font = rel; changed = true; }
                     CoverKind::InfoTable { table } => { table.font = rel; changed = true; }
+                    CoverKind::ChapterTable { table } => { table.font = rel; changed = true; }
                     CoverKind::Barcode { code } => { code.font = rel; changed = true; }
                     _ => {}
                 }
@@ -1423,7 +1513,7 @@ impl App {
             ui.label(tr("Height")); changed |= ui.add(egui::DragValue::new(&mut it.h).range(1.0..=3.0 * sh).speed(0.5).suffix(" mm")).changed();
             ui.end_row();
         });
-        let is_table = matches!(it.kind, CoverKind::InfoTable { .. } | CoverKind::Barcode { .. });
+        let is_table = matches!(it.kind, CoverKind::InfoTable { .. } | CoverKind::ChapterTable { .. } | CoverKind::Barcode { .. });
         changed |= crate::rotation_field(ui, &mut it.rot);
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Place on"));

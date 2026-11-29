@@ -371,6 +371,18 @@ impl ProjectModel {
             }
             if sound.is_empty() { sound.push("Dolby Digital 2.0".to_string()); }
             m.insert(info_key(i, F::Sound), sound.join(" · "));
+            // liste des chapitres (voir `cover::ChapterTable`) : ceux du disque, avec les noms par defaut ; instants en « m:ss », ou
+            // tous en « h:mm:ss » des qu'un chapitre passe l'heure
+            use crate::cover::{chapter_count_key, chapter_key, ChapterField as C};
+            let chaps = v.chapter_list(durations.get(&v.file).copied());
+            m.insert(chapter_count_key(i), chaps.len().to_string());
+            let long = chaps.iter().any(|(t, _)| t.round() >= 3600.0);
+            for (k, (t, name)) in chaps.iter().enumerate() {
+                let s = t.round().max(0.0) as u64;
+                let time = if long { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+                m.insert(chapter_key(i, k, C::Name), name.clone());
+                m.insert(chapter_key(i, k, C::Time), time);
+            }
         }
         m
     }
@@ -469,8 +481,10 @@ impl ProjectModel {
         self.designs.remove_video(i);
         self.remap_cover_videos(|v| if v == i { usize::MAX } else if v > i { v - 1 } else { v });
         for it in self.cover.items.iter_mut().chain(self.label.items.iter_mut()) {
-            if let crate::cover::CoverKind::VideoImage { frame } = &mut it.kind {
-                if frame.video == Some(usize::MAX) { frame.video = None; }
+            match &mut it.kind {
+                crate::cover::CoverKind::VideoImage { frame } if frame.video == Some(usize::MAX) => frame.video = None,
+                crate::cover::CoverKind::ChapterTable { table } if table.video == Some(usize::MAX) => table.video = None,
+                _ => {}
             }
         }
     }
@@ -480,6 +494,7 @@ impl ProjectModel {
         for it in self.cover.items.iter_mut().chain(self.label.items.iter_mut()) {
             match &mut it.kind {
                 crate::cover::CoverKind::VideoImage { frame } => { if let Some(v) = frame.video { frame.video = Some(f(v)); } }
+                crate::cover::CoverKind::ChapterTable { table } => { if let Some(v) = table.video { table.video = Some(f(v)); } }
                 // tableau d'informations : ses videos suivent, une video retiree disparait de la liste
                 crate::cover::CoverKind::InfoTable { table } => {
                     let vids: Vec<usize> = table.videos.iter().map(|&v| f(v)).collect();

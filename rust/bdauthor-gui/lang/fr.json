@@ -1607,5 +1607,18 @@
   "invalid": "invalide",
   "Upside down": "À l’envers",
   "Angle in degrees, clockwise (negative: anticlockwise)": "Angle en degrés, dans le sens des aiguilles d’une montre (négatif : sens inverse)",
-  "The item turns around the centre of its frame. On the sheet or the page: drag the round handle above the frame (Shift: 15° steps; near 0°, 90°, 180° and −90° it snaps, Alt: no snapping).": "L’élément tourne autour du centre de son cadre. Sur la feuille ou la page : faire glisser la poignée ronde au-dessus du cadre (Maj : par pas de 15° ; près de 0°, 90°, 180° et −90°, l’angle s’aimante ; Alt : sans aimantation)."
+  "The item turns around the centre of its frame. On the sheet or the page: drag the round handle above the frame (Shift: 15° steps; near 0°, 90°, 180° and −90° it snaps, Alt: no snapping).": "L’élément tourne autour du centre de son cadre. Sur la feuille ou la page : faire glisser la poignée ronde au-dessus du cadre (Maj : par pas de 15° ; près de 0°, 90°, 180° et −90°, l’angle s’aimante ; Alt : sans aimantation).",
+  "{}. Chapter list {}": "{}. Liste des chapitres {}",
+  "Chapter list": "Liste des chapitres",
+  "+ Chapter list": "+ Liste des chapitres",
+  "Table of the chapters of a video: number, name and timecode, as on the disc": "Tableau des chapitres d’une vidéo : numéro, nom et timecode, comme sur le disque",
+  "No.": "N°",
+  "Timecode": "Timecode",
+  "{} chapters": "{} chapitres",
+  "No chapters on the disc for this video (at least 2 are needed; automatic chapters appear once the video has been read).": "Pas de chapitres sur le disque pour cette vidéo (il en faut au moins 2 ; les chapitres automatiques apparaissent une fois la vidéo lue).",
+  "Columns (in this order)": "Colonnes (dans cet ordre)",
+  "Row with the name of each column": "Ligne avec le nom de chaque colonne",
+  "Blocks side by side": "Blocs côte à côte",
+  "Splits a long list into several tables side by side (top to bottom, then left to right)": "Répartit une longue liste en plusieurs tableaux côte à côte (de haut en bas, puis de gauche à droite)",
+  "The chapters of the disc for this video, in the order of the film, with their name (or “Chapitre N”) and their start time. They follow the changes made in the Chapters tab. Row heights share the frame; a text that is too long is reduced to fit its cell.": "Les chapitres du disque pour cette vidéo, dans l’ordre du film, avec leur nom (ou « Chapitre N ») et leur instant de début. Ils suivent les modifications faites dans l’onglet Chapitres. Les lignes se partagent la hauteur du cadre ; un texte trop long est réduit pour tenir dans sa case."
 }
