@@ -60,7 +60,8 @@ pub fn write_png(im: &RgbaImage) -> Vec<u8> {
     out
 }
 
-/// PNG compresse pour l'impression : RVB si l'image est opaque (RVBA sinon), avec la resolution `dpi` enregistree (chunk pHYs).
+/// PNG compresse pour l'impression : RVB si l'image est opaque (RVBA sinon), marque sRGB, avec la resolution `dpi` enregistree
+/// (chunk pHYs).
 pub fn write_png_print(im: &RgbaImage, dpi: u32) -> Vec<u8> {
     let opaque = im.data.chunks_exact(4).all(|p| p[3] == 255);
     let (bpp, ctype) = if opaque { (3usize, 2u8) } else { (4usize, 6u8) };
@@ -78,6 +79,11 @@ pub fn write_png_print(im: &RgbaImage, dpi: u32) -> Vec<u8> {
     ihdr.extend_from_slice(&im.height.to_be_bytes());
     ihdr.extend_from_slice(&[8, ctype, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
+    // couleurs sRGB (intention perceptuelle), avec gAMA et cHRM pour les lecteurs qui ignorent sRGB
+    chunk(&mut out, b"sRGB", &[0]);
+    chunk(&mut out, b"gAMA", &45455u32.to_be_bytes());
+    let chrm: Vec<u8> = [31270u32, 32900, 64000, 33000, 30000, 60000, 15000, 6000].iter().flat_map(|v| v.to_be_bytes()).collect();
+    chunk(&mut out, b"cHRM", &chrm);
     let ppm = (dpi as f64 / 0.0254).round() as u32;
     let mut phys = Vec::new();
     phys.extend_from_slice(&ppm.to_be_bytes());

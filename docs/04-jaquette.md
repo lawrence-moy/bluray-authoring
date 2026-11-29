@@ -133,9 +133,23 @@ Le dessin est vectoriel et reste identique à tout zoom et à toute résolution.
 ## Exporter et imprimer
 
 - **Exporter en PDF…** : l'image à la résolution choisie, dans un PDF aux dimensions exactes.
-- **Exporter en PNG…** : l'image à la résolution choisie, enregistrée dans le fichier. **PNG rogné au format fini (sans fond perdu)** en option.
+- **Exporter en PNG…** : l'image à la résolution choisie, enregistrée dans le fichier. **PNG rogné au format fini (sans fond perdu)** en option. En CMJN, ce bouton devient **Exporter en TIFF (CMJN)…** (voir plus bas).
 - **Imprimer sur A4…** : un PDF A4 avec la jaquette à sa taille réelle, centrée, avec des repères de coupe. Imprimez-le **à 100 %**, sans « ajuster à la page », puis découpez.
 
 Pour l'étiquette de disque, le PDF découpe le disque et son trou central.
 
 L'export se fait en arrière-plan : vous pouvez continuer à travailler.
+
+### Couleurs d'impression (RVB ou CMJN)
+
+La section **Couleurs d'impression**, au-dessus des boutons d'export, vaut pour la jaquette et l'étiquette ; elle est enregistrée dans le projet.
+
+- **RVB (sRGB)** (par défaut) : pour l'impression à la maison, les tirages photo en ligne et les écrans. Les fichiers sont marqués sRGB (profil incorporé au PDF, balise `sRGB` dans le PNG), ce qui évite qu'un logiciel ou un imprimeur interprète mal les couleurs.
+- **CMJN (imprimeur)** : pour l'offset ou le numérique professionnel. L'image est convertie dans les quatre encres de la presse :
+  - **Profil ICC** : le profil fourni par votre imprimeur (fichier `.icc` ou `.icm`), par exemple *ISO Coated v2* ou *PSO Coated v3* (offset européen, téléchargeables sur le site de l'ECI), *GRACoL* ou *SWOP* (Amérique du Nord). Le chemin peut être relatif au dossier du projet. Sans profil, la conversion n'est qu'approchée (gris remplacé par du noir) : à réserver aux essais.
+  - **Intention de rendu** : *Perceptuelle* (par défaut) comprime toute la gamme et garde les rapports entre couleurs, idéal pour les photos et les dégradés ; *Colorimétrique relative* garde exactes les couleurs reproductibles et ramène les autres au plus proche, pour les aplats et les couleurs de marque.
+  - **Aperçu des couleurs d'impression à l'écran** (épreuvage) : l'aperçu montre les couleurs telles que le profil les imprimera ; les couleurs vives hors de la gamme de la presse (bleus et verts saturés surtout) paraissent plus ternes. L'édition n'est pas modifiée.
+
+En CMJN avec un profil, **Exporter en PDF…** et **Imprimer sur A4…** produisent un **PDF/X-1a** : image CMJN, profil incorporé comme intention de sortie, boîtes de coupe (*TrimBox*) et de fond perdu (*BleedBox*), traits de coupe en noir seul. C'est le format qu'attendent la plupart des imprimeurs. Le bouton PNG devient **Exporter en TIFF (CMJN)…** (le PNG ne sait pas contenir de CMJN) : image compressée, avec sa résolution et le profil incorporés. Les noirs riches et la limite d'encrage viennent du profil : un noir sRGB pur donne ce que le profil prévoit pour le noir.
+
+Les fichiers proposés portent le suffixe `_cmjn` pour ne pas les confondre avec les exports RVB.

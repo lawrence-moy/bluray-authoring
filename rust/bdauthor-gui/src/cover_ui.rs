@@ -6,6 +6,7 @@ use bdauthor_core::barcode::{self, BarcodeKind};
 use bdauthor_core::cover::{CaseKind, ChapterField, ChapterTable, InfoField, InfoTable, LineArrow, LineStyle, ShapeKind, VAlign, layer_state, layers_or_default, normalize_layers, Cover, CoverItem, CoverKind, CoverLayer, DiscLabel, SheetDoc, FIELDS, FORMATS};
 use bdauthor_core::design::Align;
 use bdauthor_core::editor::ItemAlign;
+use bdauthor_core::icc::{ColorOut, Intent, Proof};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -452,13 +453,17 @@ fn label_format(ui: &mut egui::Ui, l: &mut DiscLabel) -> bool {
     changed
 }
 
-/// Format d'export : PDF a la taille de la feuille, PDF A4 a decouper, ou image PNG (rognee au format fini si demande).
+/// Format d'export : PDF a la taille de la feuille, PDF A4 a decouper, ou image PNG (RVB) / TIFF (CMJN), rognee au format fini
+/// si demande.
 #[derive(Clone, Copy)]
 enum ExportKind {
     Pdf,
     A4,
     Png { trim: bool },
+    Tiff { trim: bool },
 }
+
+const ICC_EXT: [&str; 2] = ["icc", "icm"];
 
 /// Largeur minimale (points) des listes de polices : de quoi lire l'exemple et le nom a cote.
 pub(crate) const FONT_LIST_WIDTH: f32 = 380.0;
@@ -535,23 +540,31 @@ pub(crate) fn font_entry(ui: &mut egui::Ui, r: Option<&bdauthor_render::FontRend
     resp
 }
 
-fn spawn_export<D: SheetDoc + Send + 'static>(doc: D, kind: ExportKind, what: &'static str, base: PathBuf, vars: BTreeMap<String, String>, path: PathBuf, tx: std::sync::mpsc::Sender<String>) {
+fn spawn_export<D: SheetDoc + Send + 'static>(doc: D, kind: ExportKind, color: ColorOut, what: &'static str, base: PathBuf, vars: BTreeMap<String, String>, path: PathBuf, tx: std::sync::mpsc::Sender<String>) {
     std::thread::spawn(move || {
         let run = || -> Result<String, String> {
             let r = bdauthor_render::FontRenderer::new().map_err(|e| e.to_string())?;
             let img = r.render_sheet(&doc, doc.dpi(), &base, &vars).map_err(|e| e.to_string())?;
             let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| what.into());
+            let trimmed = |img: bdauthor_core::palette::RgbaImage, trim: bool| if trim {
+                // le fond perdu occupe la meme largeur de chaque cote : on le retire
+                let (sw, _) = doc.sheet_mm();
+                let b = (doc.bleed_mm() / sw * img.width as f64).round() as i32;
+                bdauthor_core::cover::crop(&img, b, b, img.width as i32 - 2 * b, img.height as i32 - 2 * b)
+            } else { img };
             let bytes = match kind {
-                ExportKind::Pdf => doc.to_pdf(&img, &title),
-                ExportKind::A4 => doc.to_pdf_a4(&img, &title)?,
-                ExportKind::Png { trim } => {
-                    let out = if trim {
-                        // le fond perdu occupe la meme largeur de chaque cote : on le retire
-                        let (sw, _) = doc.sheet_mm();
-                        let b = (doc.bleed_mm() / sw * img.width as f64).round() as i32;
-                        bdauthor_core::cover::crop(&img, b, b, img.width as i32 - 2 * b, img.height as i32 - 2 * b)
-                    } else { img };
-                    bdauthor_core::png::write_png_print(&out, doc.dpi())
+                ExportKind::Pdf => doc.to_pdf_color(&img, &title, &color),
+                ExportKind::A4 => doc.to_pdf_a4_color(&img, &title, &color)?,
+                ExportKind::Png { trim } => bdauthor_core::png::write_png_print(&trimmed(img, trim), doc.dpi()),
+                ExportKind::Tiff { trim } => {
+                    let out = trimmed(img, trim);
+                    match &color {
+                        ColorOut::Cmyk(t) => bdauthor_core::tiff::write_tiff(out.width, out.height, 4, &t.image(&out), doc.dpi(), t.profile().map(|p| &p.bytes[..])),
+                        ColorOut::Rgb => {
+                            let rgb: Vec<u8> = out.data.chunks_exact(4).flat_map(|p| bdauthor_core::icc::over_white([p[0], p[1], p[2], p[3]])).collect();
+                            bdauthor_core::tiff::write_tiff(out.width, out.height, 3, &rgb, doc.dpi(), Some(bdauthor_core::icc::srgb_profile()))
+                        }
+                    }
                 }
             };
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -767,12 +780,17 @@ impl App {
                 ui.label(tr("Exporting… (you can keep working)"));
             });
         } else {
+            changed |= self.print_color_ui(ui);
+            let cmyk = self.model.print.cmyk;
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("Export to PDF…")).on_hover_text(tr("Image at the chosen resolution, in a PDF with exact dimensions")).clicked() { self.cover_export(ExportKind::Pdf); }
-                if ui.button(tr("Export to PNG…")).on_hover_text(tr("Image at the chosen resolution (the resolution is saved in the file)")).clicked() { self.cover_export(ExportKind::Png { trim: self.cover_png_trim }); }
+                let pdf_tip = if cmyk { tr("Image converted to CMYK at the chosen resolution, in a PDF with exact dimensions (PDF/X-1a with the printer’s profile)") } else { tr("Image at the chosen resolution, in a PDF with exact dimensions") };
+                if ui.button(tr("Export to PDF…")).on_hover_text(pdf_tip).clicked() { self.cover_export(ExportKind::Pdf); }
+                if cmyk {
+                    if ui.button(tr("Export to TIFF (CMYK)…")).on_hover_text(tr("CMYK image at the chosen resolution, with the resolution and the color profile saved in the file (PNG cannot hold CMYK)")).clicked() { self.cover_export(ExportKind::Tiff { trim: self.cover_png_trim }); }
+                } else if ui.button(tr("Export to PNG…")).on_hover_text(tr("Image at the chosen resolution (the resolution is saved in the file)")).clicked() { self.cover_export(ExportKind::Png { trim: self.cover_png_trim }); }
                 if ui.button(tr("Print on A4…")).on_hover_text(tr("A4 PDF with the cover at actual size, centered, with crop marks: print at 100% (without “fit to page”), then cut out")).clicked() { self.cover_export(ExportKind::A4); }
             });
-            ui.checkbox(&mut self.cover_png_trim, tr("PNG trimmed to the finished format (without bleed)"));
+            ui.checkbox(&mut self.cover_png_trim, if cmyk { tr("TIFF trimmed to the finished format (without bleed)") } else { tr("PNG trimmed to the finished format (without bleed)") });
         }
         if changed { self.cover_changed(); }
     }
@@ -1542,22 +1560,92 @@ impl App {
         changed
     }
 
+    /// Couleurs d'impression du projet, preparees une fois (profil lu, conversions precalculees) et gardees tant que le reglage et
+    /// le fichier du profil ne changent pas ; avec l'epreuvage a l'ecran s'il est possible.
+    fn print_output(&mut self) -> Result<(ColorOut, Option<std::sync::Arc<Proof>>), String> {
+        let pc = self.model.print.clone();
+        if !pc.cmyk { return Ok((ColorOut::Rgb, None)); }
+        let base = self.base_dir();
+        let path = pc.profile_path(&base);
+        let stamp = path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok()));
+        let key = format!("{:?}|{:?}|{:?}", path, stamp, pc.intent);
+        if let Some((k, r)) = &self.cover_print_cache {
+            if *k == key { return r.clone(); }
+        }
+        let r = pc.output(&base).map(|c| {
+            let proof = match &c { ColorOut::Cmyk(t) => Proof::new(t).map(std::sync::Arc::new), ColorOut::Rgb => None };
+            (c, proof)
+        });
+        self.cover_print_cache = Some((key, r.clone()));
+        r
+    }
+
+    /// Epreuvage a appliquer a l'apercu (case cochee, CMJN avec un profil qui le permet).
+    fn cover_proof_now(&mut self) -> Option<std::sync::Arc<Proof>> {
+        if !self.cover_proof || !self.model.print.cmyk { return None; }
+        self.print_output().ok().and_then(|(_, p)| p)
+    }
+
+    /// Reglages des couleurs d'impression (communs a la jaquette et a l'etiquette).
+    fn print_color_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let before = (self.model.print.clone(), self.cover_proof);
+        egui::CollapsingHeader::new(tr("Print colors")).default_open(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                changed |= ui.radio_value(&mut self.model.print.cmyk, false, tr("RGB (sRGB)")).on_hover_text(tr("For home printing, online photo printing and screens: the files are tagged sRGB")).changed();
+                changed |= ui.radio_value(&mut self.model.print.cmyk, true, tr("CMYK (print shop)")).on_hover_text(tr("For offset or professional digital printing: the image is converted into the four inks of the press")).changed();
+            });
+            if self.model.print.cmyk {
+                changed |= crate::file_row(ui, tr("ICC profile:"), &mut self.model.print.profile, tr("(none: approximate conversion)"), tr("ICC profiles"), &ICC_EXT);
+                ui.horizontal(|ui| {
+                    ui.label(tr("Rendering intent"));
+                    egui::ComboBox::from_id_salt("intention_rendu").selected_text(self.model.print.intent.label()).show_ui(ui, |ui| {
+                        for i in Intent::ALL { changed |= ui.selectable_value(&mut self.model.print.intent, i, i.label()).changed(); }
+                    });
+                });
+                match self.print_output() {
+                    Ok((ColorOut::Cmyk(t), proof)) => {
+                        match t.profile() {
+                            Some(p) => { ui.label(egui::RichText::new(trf!("Profile: {}", p.name())).weak()); }
+                            None => { ui.colored_label(Color32::from_rgb(220, 150, 40), tr("Without a profile, the conversion is only approximate: ask your printer for their ICC profile (for example ISO Coated v2 / PSO Coated v3 for European offset, GRACoL or SWOP in North America).")); }
+                        }
+                        ui.add_enabled_ui(proof.is_some(), |ui| {
+                            ui.checkbox(&mut self.cover_proof, tr("Preview the print colors on screen")).on_hover_text(tr("Soft proof: the preview shows the colors as the profile will print them (colors out of the press gamut look duller). Editing is unchanged."));
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) => { ui.colored_label(Color32::from_rgb(220, 80, 60), e); }
+                }
+                crate::help(ui, tr("The PDF is converted to CMYK with the profile and written as PDF/X-1a (profile embedded as output intent, trim and bleed boxes, crop marks in black only), the format print shops expect. The image export becomes a CMYK TIFF. Rich blacks and the ink limit come from the profile."));
+            }
+        });
+        if (self.model.print.clone(), self.cover_proof) != before { self.cover_gen += 1; }
+        changed
+    }
+
     /// Choisit le fichier puis lance le rendu et l'ecriture du PDF dans un fil separe.
     fn cover_export(&mut self, kind: ExportKind) {
         let name = if self.cover_page == 0 { "jaquette" } else { "etiquette" };
         let what = if self.cover_page == 0 { tr("Cover") } else { tr("Label") };
+        let suffix = if self.model.print.cmyk { "_cmjn" } else { "" };
         let (ext, label, file) = match kind {
-            ExportKind::Pdf => ("pdf", "PDF", format!("{name}.pdf")),
-            ExportKind::A4 => ("pdf", "PDF", format!("{name}_A4.pdf")),
+            ExportKind::Pdf => ("pdf", "PDF", format!("{name}{suffix}.pdf")),
+            ExportKind::A4 => ("pdf", "PDF", format!("{name}_A4{suffix}.pdf")),
             ExportKind::Png { .. } => ("png", "PNG", format!("{name}.png")),
+            ExportKind::Tiff { .. } => ("tif", "TIFF", format!("{name}{suffix}.tif")),
+        };
+        // profil lu avant de demander le fichier : une erreur de profil se voit tout de suite
+        let color = match self.print_output() {
+            Ok((c, _)) => c,
+            Err(e) => { self.notice = trf!("Export failed: {}", e); return; }
         };
         let Some(path) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(file).save_file() else { return };
         if let Err(e) = &self.renderer { self.notice = trf!("Export failed: {}", e); return; }
         self.cover_frames_now();
         let (base, vars) = (self.base_dir(), self.cover_vars());
         let (tx, rx) = channel();
-        if self.cover_page == 0 { spawn_export(self.model.cover.clone(), kind, what, base, vars, path, tx); }
-        else { spawn_export(self.model.label.clone(), kind, what, base, vars, path, tx); }
+        if self.cover_page == 0 { spawn_export(self.model.cover.clone(), kind, color, what, base, vars, path, tx); }
+        else { spawn_export(self.model.label.clone(), kind, color, what, base, vars, path, tx); }
         self.cover_export_rx = Some(rx);
         self.notice = tr("Exporting…").into();
     }
@@ -1685,13 +1773,16 @@ impl App {
             if wait && (self.cover_tex_dpi != want_dpi || !cur.as_ref().is_some_and(covers)) { ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01)); }
             wait
         };
+        // epreuvage a l'ecran (couleurs d'impression CMJN) applique aux images de l'apercu
+        let proof = self.cover_proof_now();
         // resultat du thread de rendu (zone visible a fort zoom) : texture, resolution et zone a jour
         let worker = sheet_worker();
         let mut done = None;
         while let Ok(d) = worker.rx.lock().unwrap().try_recv() { done = Some(d); }
         if let Some(d) = done {
             let ok = d.img.is_some();
-            if let Some((img, (ox, oy))) = d.img {
+            if let Some((mut img, (ox, oy))) = d.img {
+                if let Some(p) = &proof { p.apply(&mut img); }
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
                 match &mut self.cover_tex {
                     Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
@@ -1725,7 +1816,8 @@ impl App {
                         let layout = doc.layout_with(want_dpi, &base, &vars);
                         if worker.tx.lock().unwrap().send(SheetJob { key, layout, ctx: ctx.clone() }).is_ok() { *last = Some(key); }
                     }
-                } else if let Ok((img, _)) = r.render_sheet_region(&*doc, want_dpi, &base, &vars, None) {
+                } else if let Ok((mut img, _)) = r.render_sheet_region(&*doc, want_dpi, &base, &vars, None) {
+                    if let Some(p) = &proof { p.apply(&mut img); }
                     let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
                     match &mut self.cover_tex {
                         Some(t) => t.set(ci, egui::TextureOptions::LINEAR),

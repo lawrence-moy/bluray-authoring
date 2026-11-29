@@ -63,6 +63,7 @@ L'application est organisée en onglets : **Vidéos** (contenu du disque), **Mis
 - **Champs automatiques** dans les textes : titre du disque, liste des vidéos (numéro, titre, durée), nombre de vidéos, durée totale, nombre de chapitres, année en cours.
 - Alignement d'un ou plusieurs éléments (entre eux ou sur le dos / la tranche / la face / le disque), répartition, duplication, copier-coller, rotation (0°, 90°, 270°), annuler / rétablir.
 - Export en **PDF** (taille réelle) ou en **PNG** (rogné au format fini, sans fond perdu, en option), ou **Imprimer sur A4** : un PDF A4 avec la jaquette à sa taille réelle, centrée, avec des repères de coupe, à imprimer à 100 % puis à découper.
+- **Couleurs d'impression** : RVB marqué sRGB, ou **CMJN** avec le profil ICC de l'imprimeur (perceptuelle ou colorimétrique relative) : PDF/X-1a (profil incorporé, boîtes de coupe et de fond perdu) et TIFF CMJN, avec épreuvage à l'écran.
 
 ### Disque
 - Génération d'un dossier **`BDMV`** complet ou d'une **image ISO** (UDF 2.50), avec nom de volume, propriétaire, organisation et contact, date choisie ou automatique, et options d'agencement (alignement sur 64 Ko, fichiers ordonnés par lecture, compatibilité maximale, copie miroir des métadonnées).
@@ -136,7 +137,7 @@ L'application est organisée en onglets : **Vidéos** (contenu du disque), **Mis
 
 | Crate | Rôle | Dépendances |
 |---|---|---|
-| `bdauthor-core` | Formats Blu-ray (index, MovieObject, playlists, CLPI, M2TS, IG), muxage, modèle de projet, modèle de jaquette et codes-barres, éditeur (géométrie), vérificateur, ISO, JSON, PNG, PDF | **Aucune** (std seulement) |
+| `bdauthor-core` | Formats Blu-ray (index, MovieObject, playlists, CLPI, M2TS, IG), muxage, modèle de projet, modèle de jaquette et codes-barres, éditeur (géométrie), vérificateur, ISO, JSON, PNG, PDF, TIFF, profils ICC | **Aucune** (std seulement) |
 | `bdauthor-render` | Dessin des menus et des jaquettes (texte, formes, images, SVG) | `image`, `ab_glyph`, `resvg` |
 | `bdauthor-gui` | Interface graphique `bdauthor` | `egui` / `eframe`, `rfd` |
 

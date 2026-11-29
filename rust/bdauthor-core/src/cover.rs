@@ -6,6 +6,7 @@ use crate::barcode::{self, BarcodeKind};
 use crate::design::{Align, VideoFrame};
 use crate::json::Value;
 use crate::palette::RgbaImage;
+use crate::icc::ColorOut;
 use crate::pdf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -895,24 +896,30 @@ impl Cover {
 
     /// PDF sur une page A4 (portrait ou paysage selon la place), jaquette a sa taille reelle, centree, avec traits de coupe et de
     /// pliage : a imprimer a 100 % (sans « ajuster a la page ») puis a decouper.
-    pub fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String> {
+    pub fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String> { self.to_pdf_a4_color(sheet, title, &ColorOut::Rgb) }
+
+    /// Comme `to_pdf_a4`, dans les couleurs d'impression `color` (RVB ou CMJN).
+    pub fn to_pdf_a4_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Result<Vec<u8>, String> {
         let (sw, sh) = self.sheet_mm();
         let (tw, th) = self.trim_mm();
         let page = a4_page(tw, th, tr("The cover"))?;
         let (x0, y0) = ((page.0 - tw) / 2.0, (page.1 - th) / 2.0);
         let b = self.bleed_mm;
-        Ok(pdf::image_pdf(page, sheet, (x0 - b, y0 - b, sw, sh), &self.cut_lines(x0, y0), title))
+        let lines = self.cut_lines(x0, y0);
+        Ok(pdf::sheet_pdf(&pdf::SheetPage { page_mm: page, img: sheet, place_mm: (x0 - b, y0 - b, sw, sh), bleed_mm: b, lines_mm: &lines, clip_mm: &[], circles_mm: &[], title, color }))
     }
 
-    pub fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8> {
+    pub fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8> { self.to_pdf_color(sheet, title, &ColorOut::Rgb) }
+
+    /// Comme `to_pdf`, dans les couleurs d'impression `color` (RVB ou CMJN).
+    pub fn to_pdf_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Vec<u8> {
         let (sw, sh) = self.sheet_mm();
-        if !self.marks {
-            return pdf::image_pdf((sw, sh), sheet, (0.0, 0.0, sw, sh), &[], title);
-        }
-        let m = 10.0;
         let b = self.bleed_mm;
-        let lines = self.cut_lines(m + b, m + b);
-        pdf::image_pdf((sw + 2.0 * m, sh + 2.0 * m), sheet, (m, m, sw, sh), &lines, title)
+        let (page, place, lines) = if self.marks {
+            let m = 10.0;
+            ((sw + 2.0 * m, sh + 2.0 * m), (m, m, sw, sh), self.cut_lines(m + b, m + b))
+        } else { ((sw, sh), (0.0, 0.0, sw, sh), vec![]) };
+        pdf::sheet_pdf(&pdf::SheetPage { page_mm: page, img: sheet, place_mm: place, bleed_mm: b, lines_mm: &lines, clip_mm: &[], circles_mm: &[], title, color })
     }
 
     // ------------------------------------------------------------------ JSON
@@ -1041,9 +1048,12 @@ pub trait SheetDoc {
     /// Zones ou « Placer sur » met un element : (nom, rectangle en mm depuis le coin de la feuille rognee)
     fn zones(&self) -> Vec<(&'static str, (f64, f64, f64, f64))>;
     fn layout_with(&self, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> CoverLayout;
-    fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8>;
+    /// PDF a la taille de la feuille, dans les couleurs d'impression `color`.
+    fn to_pdf_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Vec<u8>;
     /// PDF A4 a taille reelle, centre, avec reperes de decoupe ; erreur si le format fini ne tient pas sur un A4.
-    fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String>;
+    fn to_pdf_a4_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Result<Vec<u8>, String>;
+    fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8> { self.to_pdf_color(sheet, title, &ColorOut::Rgb) }
+    fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String> { self.to_pdf_a4_color(sheet, title, &ColorOut::Rgb) }
     /// Reperes dessines sur l'apercu : rectangles (x, y, w, h), traits (x1, y1, x2, y2) et cercles (cx, cy, r), en mm depuis le coin rogne
     fn guides(&self) -> (Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64)>);
 }
@@ -1096,8 +1106,8 @@ impl SheetDoc for Cover {
         }
     }
     fn layout_with(&self, dpi: u32, base: &Path, vars: &BTreeMap<String, String>) -> CoverLayout { Cover::layout_with(self, dpi, base, vars) }
-    fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8> { Cover::to_pdf(self, sheet, title) }
-    fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String> { Cover::to_pdf_a4(self, sheet, title) }
+    fn to_pdf_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Vec<u8> { Cover::to_pdf_color(self, sheet, title, color) }
+    fn to_pdf_a4_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Result<Vec<u8>, String> { Cover::to_pdf_a4_color(self, sheet, title, color) }
     fn guides(&self) -> (Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64)>) {
         (self.pieces_mm(), self.folds_mm().into_iter().map(|(x, y0, y1)| (x, y0, x, y1)).collect(), vec![])
     }
@@ -1188,15 +1198,15 @@ impl SheetDoc for DiscLabel {
             colors: [self.color; 3], bg_image: self.bg_image.clone(), marks: false, dpi: self.dpi, items: self.items.clone(), layers: self.layers.clone(), ..Cover::default() };
         as_cover.layout_with(dpi, base, vars)
     }
-    fn to_pdf(&self, sheet: &RgbaImage, title: &str) -> Vec<u8> {
+    fn to_pdf_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Vec<u8> {
         let (sw, sh) = self.sheet_mm();
         let (cx, cy) = (sw / 2.0, sh / 2.0);
         // l'image est decoupee en couronne (fond perdu compris) ; les reperes tombent sur le contour et le trou
         let clip = [(cx, cy, self.diameter_mm / 2.0 + self.bleed_mm), (cx, cy, (self.hole_mm / 2.0 - self.bleed_mm).max(0.5))];
         let circles = if self.marks { vec![(cx, cy, self.diameter_mm / 2.0), (cx, cy, self.hole_mm / 2.0)] } else { vec![] };
-        pdf::image_pdf_shaped((sw, sh), sheet, (0.0, 0.0, sw, sh), &[], &clip, &circles, title)
+        pdf::sheet_pdf(&pdf::SheetPage { page_mm: (sw, sh), img: sheet, place_mm: (0.0, 0.0, sw, sh), bleed_mm: self.bleed_mm, lines_mm: &[], clip_mm: &clip, circles_mm: &circles, title, color })
     }
-    fn to_pdf_a4(&self, sheet: &RgbaImage, title: &str) -> Result<Vec<u8>, String> {
+    fn to_pdf_a4_color(&self, sheet: &RgbaImage, title: &str, color: &ColorOut) -> Result<Vec<u8>, String> {
         let (sw, sh) = self.sheet_mm();
         let d = self.diameter_mm;
         let page = a4_page(d, d, tr("The label"))?;
@@ -1207,7 +1217,7 @@ impl SheetDoc for DiscLabel {
         let circles = [(cx, cy, r), (cx, cy, self.hole_mm / 2.0)];
         let (gap, t) = (self.bleed_mm + 1.5, 5.0);
         let lines = [(cx - r - gap, cy, cx - r - gap - t, cy), (cx + r + gap, cy, cx + r + gap + t, cy), (cx, cy - r - gap, cx, cy - r - gap - t), (cx, cy + r + gap, cx, cy + r + gap + t)];
-        Ok(pdf::image_pdf_shaped(page, sheet, (cx - sw / 2.0, cy - sh / 2.0, sw, sh), &lines, &clip, &circles, title))
+        Ok(pdf::sheet_pdf(&pdf::SheetPage { page_mm: page, img: sheet, place_mm: (cx - sw / 2.0, cy - sh / 2.0, sw, sh), bleed_mm: self.bleed_mm, lines_mm: &lines, clip_mm: &clip, circles_mm: &circles, title, color }))
     }
     fn guides(&self) -> (Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64)>) {
         let r = self.diameter_mm / 2.0;

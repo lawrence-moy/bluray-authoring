@@ -114,9 +114,9 @@ fn pdf_structure() {
     let at = |hay: &[u8], pat: &[u8]| hay.windows(pat.len()).rposition(|w| w == pat).unwrap();
     let sx = at(&pdf, b"startxref\n") + 10;
     let xref_at: usize = std::str::from_utf8(&pdf[sx..]).unwrap().lines().next().unwrap().parse().unwrap();
-    assert!(pdf[xref_at..].starts_with(b"xref\n0 7\n"));
+    assert!(pdf[xref_at..].starts_with(b"xref\n0 8\n"));
     let table = std::str::from_utf8(&pdf[xref_at..sx - 10]).unwrap();
-    for (n, line) in table.lines().skip(3).take(6).enumerate() {
+    for (n, line) in table.lines().skip(3).take(7).enumerate() {
         let off: usize = line[..10].parse().unwrap();
         assert!(pdf[off..].starts_with(format!("{} 0 obj", n + 1).as_bytes()), "objet {}", n + 1);
     }

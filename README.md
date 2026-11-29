@@ -63,6 +63,7 @@ The application is organized in tabs: **Videos** (content of the disc), **Layout
 - **Automatic fields** in texts: disc title, list of videos (number, title, duration), number of videos, total duration, number of chapters, current year.
 - Alignment of one or several items (to each other or to the back / spine / front / disc), distribution, duplicate, copy / paste, rotation (0°, 90°, 270°), undo / redo.
 - Export to **PDF** (actual size) or **PNG** (optionally trimmed to the finished format, without bleed), or **Print on A4**: an A4 PDF with the cover at actual size, centered, with crop marks, to print at 100 % and cut out.
+- **Print colors**: RGB tagged sRGB, or **CMYK** with the printer's ICC profile (perceptual or relative colorimetric): PDF/X-1a (embedded profile, trim and bleed boxes) and CMYK TIFF, with an on-screen soft proof.
 
 ### Disc output
 - Complete **`BDMV`** folder or **ISO image** (UDF 2.50), with a volume name, owner, organization and contact fields, a chosen or automatic date, and layout options (alignment on 64 KB, files ordered by playback, maximum compatibility, mirrored metadata).
@@ -136,7 +137,7 @@ The application is organized in tabs: **Videos** (content of the disc), **Layout
 
 | Crate | Role | Dependencies |
 |---|---|---|
-| `bdauthor-core` | Blu-ray formats (index, MovieObject, playlists, CLPI, M2TS, IG), muxing, project model, cover model and barcodes, editor geometry, verifier, ISO, JSON, PNG, PDF | **None** (std only) |
+| `bdauthor-core` | Blu-ray formats (index, MovieObject, playlists, CLPI, M2TS, IG), muxing, project model, cover model and barcodes, editor geometry, verifier, ISO, JSON, PNG, PDF, TIFF, ICC profiles | **None** (std only) |
 | `bdauthor-render` | Menu and cover drawing (text, shapes, images, SVG) | `image`, `ab_glyph`, `resvg` |
 | `bdauthor-gui` | `bdauthor` graphical application | `egui` / `eframe`, `rfd` |
 

@@ -148,6 +148,8 @@ pub struct ProjectModel {
     pub cover: crate::cover::Cover,
     /// Etiquette de disque (cle « etiquette »).
     pub label: crate::cover::DiscLabel,
+    /// Couleurs d'impression des exports de la jaquette et de l'etiquette (cle « print_color ») : RVB ou CMJN et profil ICC.
+    pub print: crate::icc::PrintColor,
     raw: Value,
 }
 
@@ -155,7 +157,7 @@ impl Default for ProjectModel {
     fn default() -> Self {
         ProjectModel {
             title: "Mes vidéos".into(), lang: "fra".into(), videos: vec![], crf: 18, preset: "medium".into(), fill_disc: false, copy_conform: false, normalize_audio: false, bg: String::new(), intro: String::new(), bg_video: String::new(), bg_video_audio: false, music: String::new(), bg_seconds: 5.0,
-            menu_1080: true, menu_custom: None, loop_menu: false, cache: true, designs: Designs::default(), languages: vec![], iso: Default::default(), cover: Default::default(), label: Default::default(), raw: Value::Obj(vec![]),
+            menu_1080: true, menu_custom: None, loop_menu: false, cache: true, designs: Designs::default(), languages: vec![], iso: Default::default(), cover: Default::default(), label: Default::default(), print: Default::default(), raw: Value::Obj(vec![]),
         }
     }
 }
@@ -222,6 +224,7 @@ impl ProjectModel {
         m.iso = crate::iso::IsoSettings::from_value(v.get("iso"))?;
         m.cover = crate::cover::Cover::from_value(v.get("cover"))?;
         m.label = crate::cover::DiscLabel::from_value(v.get("label"))?;
+        m.print = crate::icc::PrintColor::from_value(v.get("print_color"));
         m.sync_chapters();
         Ok(m)
     }
@@ -281,6 +284,7 @@ impl ProjectModel {
         set(&mut root, "iso", self.iso.to_value());
         set(&mut root, "cover", self.cover.to_value());
         set(&mut root, "label", self.label.to_value());
+        set(&mut root, "print_color", self.print.to_value());
         set(&mut root, "layout", if self.designs.is_empty() { None } else { Some(self.designs.to_value()) });
         root
     }
