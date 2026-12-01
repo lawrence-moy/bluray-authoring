@@ -23,6 +23,8 @@
 - **Encodeurs matériels** : détection faite sur le PC le 18/11 : Quick Sync (HD 620) conforme, entrelacé oui, ≈ 3× x264 medium
   sur la mire ; reste à tester une vraie génération ; vérifier que
   `-strict:v strict` fait bien écrire les SEI buffering period par QSV, et que l'entrelacé passe. Puis graver un BD-RE.
+- **Sources PAL sur lecteur de salon** : vérifier sur BD-RE le 1080p25 en PsF, le 1080i50 et le 720p50 désentrelacé d'une
+  source SD (couverts par les tests unitaires, jamais lus sur matériel).
 
 ## Liste des chapitres de la jaquette (`cover::ChapterTable`)
 
@@ -325,7 +327,7 @@ Decision : on ne reecrit pas ffmpeg/x264 ; le programme final PILOTE ffmpeg (ffm
 - Fait : `src/ffmpeg.rs` = port de `encode.py` : `Tools::locate`, `probe` (ffprobe `-of flat`), `pick_target`, `encode_to_ts` (progression `-progress pipe:1`, annulation, erreurs lisibles), `make_still_ts`, `extract_thumbnail`. CLI de test : `bdauthor-ffmpeg probe|encode|still|thumb`.
 - Valide : le TS produit par Rust est IDENTIQUE octet pour octet a celui de Python (meme sha1, Python deterministe sur 2 runs) ; tests unitaires (cibles, sondage, arguments) + tests d'integration (bout en bout, annulation, fichier invalide, source sans audio).
 - Windows : `cargo test`, `cargo build --release` et `bdauthor-ffmpeg probe` valides par l'utilisateur (Rust + MSVC installes ; ffmpeg 9.0.2 essentials dans `code/ffmpeg-9.0.2-essentials_build/bin`, indique via `BDAUTHOR_FFMPEG_DIR`). L'environnement de Claude ne peut PAS lancer cargo sous Windows (shell Linux) : l'utilisateur lance les commandes et colle les sorties.
-- A revoir : source 25 i/s (PAL) -> actuellement 720p24 (suppression d'images) ; 720p50 ou 1080i50 serait plus fidele (meme comportement dans encode.py). Source sans piste audio : echec ffmpeg (`-map 0:a:0`), a gerer (piste silencieuse ou pas d'audio).
+- Fait (corrige depuis le portage initial) : sources a 25 i/s (PAL) sans suppression d'images, voir `pick_target_scan` : HD 25p -> 1080p25 en PsF, HD 50i -> 1080i50 (ordre des trames conserve), 720p 25p -> 720p50 (cadence doublee), SD entrelacee -> 720p50 / 720p59,94 desentrelace (`bwdif` une image par trame). Source sans piste audio : piste muette ajoutee.
 - Suite : porter `m2ts/tsclip/vmux/mux/ig/menu/nav/check` en Rust, module par module (round-trip + comparaison octet pour octet avec la sortie Python), puis l'interface egui.
 
 ### Portage Rust, etape 1 (fichiers de navigation) : FAIT
