@@ -122,6 +122,39 @@ Cliquez dans une zone vide de l'aperçu pour régler la page affichée.
 - **Lancement automatique** : **Lancer un élément si rien n'est pressé** au bout de *n* secondes, par exemple lancer le film quand personne ne touche à la télécommande. Le délai est arrondi à un nombre entier de passages du fond.
 - **🏠 Définir comme page d'accueil**.
 
+## Le menu pop-up
+
+Le **menu pop-up** s'ouvre par-dessus la vidéo en cours avec la touche **POP UP MENU** de la télécommande, sans l'arrêter : la vidéo continue dessous. On y met par exemple les chapitres, le choix de la langue ou des sous-titres et un retour au menu principal.
+
+> 📷 **Capture à faire — `img/menu-popup.png`** : sélecteur *Menu pop-up* actif, bandeau de chapitres posé sur une image de la vidéo, réglages du pop-up dans l'inspecteur.
+
+- En haut de **Pages et calques**, choisissez **Menu pop-up** (au lieu de **Menu principal**). La première fois, **Créer le menu pop-up** propose un bandeau translucide en bas de l'écran avec les 4 premiers chapitres et un bouton **Fermer**.
+- **Un seul modèle pour toutes les vidéos** : il est repris pour chacune à la génération du disque.
+- Pages, calques, éléments, glisser-déposer, alignement, copier-coller et annuler fonctionnent comme dans le menu principal.
+- **Pas de fond** : l'aperçu pose le menu sur une image de la vidéo choisie dans **Aperçu avec** (réglages de la page). Ce qui n'est pas couvert par un élément laisse voir la vidéo.
+
+### Ce qui change dans le pop-up
+
+| Élément | Dans le menu pop-up |
+|---|---|
+| **Vignette de chapitre** | toujours la **vidéo en cours** : on choisit le **numéro** du chapitre (**Montre** : *Chapitre 3*, ou *Début de la vidéo*). Un clic ferme le menu et saute au chapitre sans relancer la vidéo. Une vidéo qui a moins de chapitres n'a pas cette vignette. |
+| **Page** (Aller à, Précédent, Suivant) | une page **du pop-up** : la vidéo continue |
+| **Fermer** | ferme le menu pop-up (la touche POP UP MENU le ferme aussi) |
+| **Menu principal** | quitte la vidéo pour le menu principal : la page d'accueil, ou la page d'où la vidéo a été lancée (réglage du pop-up) |
+| **Lire une vidéo** | lance une autre vidéo ; à sa fin, retour là où serait revenue la vidéo en cours |
+| **Langue audio / sous-titres** | effet immédiat sur la vidéo en cours |
+
+### Réglages du pop-up
+
+Cliquez dans une zone vide de l'aperçu :
+
+- **Fermer tout seul si rien n'est pressé** au bout de *n* secondes ;
+- **Le bouton « Menu principal » mène à** : la page d'accueil, ou la page d'où la vidéo a été lancée ;
+- **Vidéos qui ont ce menu pop-up** : décochez une vidéo pour qu'elle n'en ait pas ;
+- **Animations des boutons** (sur la première page) : une cadence pour tout le pop-up.
+
+« Tout lire » n'a pas de menu pop-up, ni une vidéo d'une autre taille que le menu. La simulation de la télécommande ne parcourt pour l'instant que le menu principal.
+
 ## Signalements dans l'éditeur
 
 - **Au-dessus de l'aperçu**, les problèmes de la page affichée : **Erreur** (bloquant pour la génération) ou **Attention**. Par exemple : destination manquante, élément hors de l'écran, vignette sans vidéo, page sans sortie.

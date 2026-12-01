@@ -38,11 +38,13 @@ pub struct MenuButton {
     /// Sons (identifiants dans sound.bdmv, 0xFF = aucun) : arrivee de la selection, appui sur OK.
     pub sound_select: u8,
     pub sound_activate: u8,
+    /// Decor d'un menu pop-up (pas de fond sous le menu) : jamais selectionne, ni voisin d'un autre bouton.
+    pub inert: bool,
 }
 
 impl MenuButton {
     pub fn new(label: &str, title: u32, x: i32, y: i32, images: Vec<Arc<RgbaImage>>) -> Self {
-        MenuButton { label: label.into(), title, x, y, images, neighbors: None, nav_set: [None; 4], commands: vec![], sel_frames: vec![], sel_once: false, normal_frames: vec![], normal_once: false, sound_select: 0xFF, sound_activate: 0xFF }
+        MenuButton { label: label.into(), title, x, y, images, neighbors: None, nav_set: [None; 4], commands: vec![], sel_frames: vec![], sel_once: false, normal_frames: vec![], normal_once: false, sound_select: 0xFF, sound_activate: 0xFF, inert: false }
     }
     pub fn width(&self) -> i32 { self.images.first().map_or(0, |i| i.width as i32) }
     pub fn height(&self) -> i32 { self.images.first().map_or(0, |i| i.height as i32) }
@@ -97,43 +99,60 @@ pub struct BuiltMenu {
 
 /// Retourne les PES, l'ICS, la PDS et les ODS d'un menu a une page.
 pub fn build_menu(buttons: &[MenuButton], o: &MenuOptions) -> Result<BuiltMenu, String> {
+    build_menu_pages(&[buttons], o, 0)
+}
+
+/// Menu de plusieurs pages dans un seul ICS (menu pop-up : on change de page par SET_BUTTON_PAGE). Une palette commune, des
+/// objets numerotes sur tout le menu, des boutons numerotes dans chaque page (0, 1, ...). Les boutons `inert` (decor) ne sont
+/// jamais selectionnes : ni voisins des autres, ni bouton choisi a l'ouverture de la page.
+/// `user_timeout` : fermeture d'un menu pop-up sans touche pressee (90 kHz, 0 = jamais).
+pub fn build_menu_pages(pages: &[&[MenuButton]], o: &MenuOptions, user_timeout: u32) -> Result<BuiltMenu, String> {
     // images uniques ; pour chaque bouton, indices de ses 3 etats dans `flat`
     let mut flat: Vec<Arc<RgbaImage>> = Vec::new();
-    let mut owner: Vec<[usize; 3]> = Vec::new();
-    for (n, b) in buttons.iter().enumerate() {
-        if b.images.is_empty() {
-            return Err(trf!("button {} has no image", n));
+    let mut owner: Vec<Vec<[usize; 3]>> = Vec::new();
+    for buttons in pages {
+        let mut own = Vec::new();
+        for (n, b) in buttons.iter().enumerate() {
+            if b.images.is_empty() {
+                return Err(trf!("button {} has no image", n));
+            }
+            let mut ids = [0usize; 3];
+            for k in 0..3 {
+                let im = &b.images[k.min(b.images.len() - 1)];
+                ids[k] = match flat.iter().position(|f| Arc::ptr_eq(f, im)) {
+                    Some(p) => p,
+                    None => { flat.push(im.clone()); flat.len() - 1 }
+                };
+            }
+            own.push(ids);
         }
-        let mut ids = [0usize; 3];
-        for k in 0..3 {
-            let im = &b.images[k.min(b.images.len() - 1)];
-            ids[k] = match flat.iter().position(|f| Arc::ptr_eq(f, im)) {
-                Some(p) => p,
-                None => { flat.push(im.clone()); flat.len() - 1 }
-            };
-        }
-        owner.push(ids);
+        owner.push(own);
     }
     // etats selectionnes animes : images propres (objets consecutifs exiges par la norme), sans partage avec d'autres boutons
-    let mut anim: Vec<Vec<usize>> = Vec::new();
-    let mut nanim: Vec<Vec<usize>> = Vec::new();
-    for b in buttons {
-        let mut keys = Vec::new();
-        if !b.sel_frames.is_empty() {
-            for im in std::iter::once(&b.images[1.min(b.images.len() - 1)]).chain(b.sel_frames.iter()) {
-                flat.push(im.clone());
-                keys.push(flat.len() - 1);
+    let mut anim: Vec<Vec<Vec<usize>>> = Vec::new();
+    let mut nanim: Vec<Vec<Vec<usize>>> = Vec::new();
+    for buttons in pages {
+        let (mut pa, mut pn) = (Vec::new(), Vec::new());
+        for b in buttons.iter() {
+            let mut keys = Vec::new();
+            if !b.sel_frames.is_empty() {
+                for im in std::iter::once(&b.images[1.min(b.images.len() - 1)]).chain(b.sel_frames.iter()) {
+                    flat.push(im.clone());
+                    keys.push(flat.len() - 1);
+                }
             }
-        }
-        anim.push(keys);
-        let mut keys = Vec::new();
-        if !b.normal_frames.is_empty() {
-            for im in std::iter::once(&b.images[0]).chain(b.normal_frames.iter()) {
-                flat.push(im.clone());
-                keys.push(flat.len() - 1);
+            pa.push(keys);
+            let mut keys = Vec::new();
+            if !b.normal_frames.is_empty() {
+                for im in std::iter::once(&b.images[0]).chain(b.normal_frames.iter()) {
+                    flat.push(im.clone());
+                    keys.push(flat.len() - 1);
+                }
             }
+            pn.push(keys);
         }
-        nanim.push(keys);
+        anim.push(pa);
+        nanim.push(pn);
     }
     let refs: Vec<&RgbaImage> = flat.iter().map(|a| a.as_ref()).collect();
     // palette choisie d'apres le contenu : couleurs et niveaux d'opacite (halo, ombres, bords adoucis)
@@ -142,66 +161,84 @@ pub fn build_menu(buttons: &[MenuButton], o: &MenuOptions) -> Result<BuiltMenu, 
     for (i, e) in entries {
         pds.set(i, e);
     }
-    let rects: Vec<(i32, i32, i32, i32)> = buttons.iter().map(|b| (b.x, b.y, b.width(), b.height())).collect();
-    for (n, r) in rects.iter().enumerate() {
-        if r.0 < 0 || r.1 < 0 || r.0 + r.2 > o.video_size.0 as i32 || r.1 + r.3 > o.video_size.1 as i32 {
-            return Err(trf!("button {} ({},{},{}x{}) goes off screen {}", n, r.0, r.1, r.2, r.3, format!("{:?}", o.video_size)));
-        }
-    }
-    let nbs = auto_neighbors(&rects);
-    let (mut ods, mut bogs, mut made): (Vec<Ods>, Vec<Bog>, HashMap<usize, u16>) = (vec![], vec![], HashMap::new());
-    for (n, b) in buttons.iter().enumerate() {
-        let mut oid = [0u16; 3];
-        for k in 0..3 {
-            let key = owner[n][k];
-            oid[k] = *made.entry(key).or_insert_with(|| {
-                let im = &flat[key];
-                ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
-                (ods.len() - 1) as u16
-            });
-        }
-        let (mut base, mut sel, act) = (oid[0], oid[1], oid[2]);
-        // etat normal anime : objets consecutifs, en boucle sauf « une fois »
-        let (mut base_end, mut base_flags) = (base, 0u8);
-        if !nanim[n].is_empty() {
-            for (j, &key) in nanim[n].iter().enumerate() {
-                let im = &flat[key];
-                ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
-                if j == 0 { base = (ods.len() - 1) as u16; }
+    let (mut ods, mut made): (Vec<Ods>, HashMap<usize, u16>) = (vec![], HashMap::new());
+    let mut ig_pages = Vec::new();
+    for (pi, buttons) in pages.iter().enumerate() {
+        let rects: Vec<(i32, i32, i32, i32)> = buttons.iter().map(|b| (b.x, b.y, b.width(), b.height())).collect();
+        for (n, r) in rects.iter().enumerate() {
+            if r.0 < 0 || r.1 < 0 || r.0 + r.2 > o.video_size.0 as i32 || r.1 + r.3 > o.video_size.1 as i32 {
+                return Err(trf!("button {} ({},{},{}x{}) goes off screen {}", n, r.0, r.1, r.2, r.3, format!("{:?}", o.video_size)));
             }
-            base_end = (ods.len() - 1) as u16;
-            base_flags = if b.normal_once { 0 } else { 0x80 };
         }
-        // animation : objets consecutifs [debut, fin], lecture en boucle (bit « repeat »)
-        let (mut sel_end, mut sel_flags) = (sel, 0u8);
-        if !anim[n].is_empty() {
-            for (j, &key) in anim[n].iter().enumerate() {
-                let im = &flat[key];
-                ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
-                if j == 0 { sel = (ods.len() - 1) as u16; }
+        // voisins calcules entre les seuls boutons selectionnables ; un bouton inerte reste sur place
+        let live: Vec<usize> = (0..buttons.len()).filter(|&i| !buttons[i].inert).collect();
+        let live_nbs = auto_neighbors(&live.iter().map(|&i| rects[i]).collect::<Vec<_>>());
+        let mut nbs: Vec<(u16, u16, u16, u16)> = (0..buttons.len()).map(|i| (i as u16, i as u16, i as u16, i as u16)).collect();
+        for (k, &i) in live.iter().enumerate() {
+            let m = |j: u16| live[j as usize] as u16;
+            let (u, d, l, r) = live_nbs[k];
+            nbs[i] = (m(u), m(d), m(l), m(r));
+        }
+        let mut bogs = Vec::new();
+        for (n, b) in buttons.iter().enumerate() {
+            let mut oid = [0u16; 3];
+            for k in 0..3 {
+                let key = owner[pi][n][k];
+                oid[k] = *made.entry(key).or_insert_with(|| {
+                    let im = &flat[key];
+                    ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
+                    (ods.len() - 1) as u16
+                });
             }
-            sel_end = (ods.len() - 1) as u16;
-            sel_flags = if b.sel_once { 0 } else { 0x80 };
+            let (mut base, mut sel, act) = (oid[0], oid[1], oid[2]);
+            // etat normal anime : objets consecutifs, en boucle sauf « une fois »
+            let (mut base_end, mut base_flags) = (base, 0u8);
+            if !nanim[pi][n].is_empty() {
+                for (j, &key) in nanim[pi][n].iter().enumerate() {
+                    let im = &flat[key];
+                    ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
+                    if j == 0 { base = (ods.len() - 1) as u16; }
+                }
+                base_end = (ods.len() - 1) as u16;
+                base_flags = if b.normal_once { 0 } else { 0x80 };
+            }
+            // animation : objets consecutifs [debut, fin], lecture en boucle (bit « repeat »)
+            let (mut sel_end, mut sel_flags) = (sel, 0u8);
+            if !anim[pi][n].is_empty() {
+                for (j, &key) in anim[pi][n].iter().enumerate() {
+                    let im = &flat[key];
+                    ods.push(Ods { object_id: ods.len() as u16, version: 0, sequence_flag: 0xC0, width: im.width as u16, height: im.height as u16, rle: rle_encode(&rows[key]) });
+                    if j == 0 { sel = (ods.len() - 1) as u16; }
+                }
+                sel_end = (ods.len() - 1) as u16;
+                sel_flags = if b.sel_once { 0 } else { 0x80 };
+            }
+            let (mut up, mut down, mut left, mut right) = if b.inert { nbs[n] } else { b.neighbors.unwrap_or(nbs[n]) };
+            if !b.inert {
+                for (slot, set) in [&mut up, &mut down, &mut left, &mut right].into_iter().zip(b.nav_set) {
+                    if let Some(v) = set.filter(|v| (*v as usize) < buttons.len() && !buttons[*v as usize].inert) { *slot = v; }
+                }
+            }
+            let btn = Button {
+                button_id: n as u16, numeric_select_value: 0xFFFF, auto_action_flags: 0, x: b.x as u16, y: b.y as u16,
+                upper: up, lower: down, left, right,
+                normal: (base, base_end, base_flags), selected: (b.sound_select, sel, sel_end, sel_flags), activated: (b.sound_activate, act, act),
+                commands: if b.commands.is_empty() { vec![Command::new(JUMP_TITLE_INSN, b.title, 0)] } else { b.commands.clone() },
+            };
+            bogs.push(Bog { default_valid_button: n as u16, buttons: vec![btn] });
         }
-        let (mut up, mut down, mut left, mut right) = b.neighbors.unwrap_or(nbs[n]);
-        for (slot, set) in [&mut up, &mut down, &mut left, &mut right].into_iter().zip(b.nav_set) {
-            if let Some(v) = set.filter(|v| (*v as usize) < buttons.len()) { *slot = v; }
-        }
-        let btn = Button {
-            button_id: n as u16, numeric_select_value: 0xFFFF, auto_action_flags: 0, x: b.x as u16, y: b.y as u16,
-            upper: up, lower: down, left, right,
-            normal: (base, base_end, base_flags), selected: (b.sound_select, sel, sel_end, sel_flags), activated: (b.sound_activate, act, act),
-            commands: if b.commands.is_empty() { vec![Command::new(JUMP_TITLE_INSN, b.title, 0)] } else { b.commands.clone() },
-        };
-        bogs.push(Bog { default_valid_button: n as u16, buttons: vec![btn] });
+        // cadence des animations : une image toutes les (code + 1) images video, soit environ 8 images par seconde
+        let animated = anim[pi].iter().chain(nanim[pi].iter()).any(|a| !a.is_empty());
+        let default_selected = live.first().copied().unwrap_or(0) as u16;
+        ig_pages.push(Page {
+            page_id: pi as u8, default_selected, default_activated: 0xFFFF, bogs,
+            frame_rate_code: if animated { anim_rate_code(o.frame_rate_code, o.anim_fps) } else { 0 }, ..Default::default()
+        });
     }
-    // cadence des animations : une image toutes les (code + 1) images video, soit environ 8 images par seconde
-    let animated = anim.iter().chain(nanim.iter()).any(|a| !a.is_empty());
-    let page = Page { default_activated: 0xFFFF, bogs, frame_rate_code: if animated { anim_rate_code(o.frame_rate_code, o.anim_fps) } else { 0 }, ..Default::default() };
     let ics = Ics {
         video_width: o.video_size.0 as u16, video_height: o.video_size.1 as u16, frame_rate_byte: o.frame_rate_code << 4,
         composition_number: 0, composition_state: 0x80, sequence_descriptor: 0xC0, stream_model: 1, ui_model: o.ui_model,
-        pages: vec![page], ..Default::default()
+        user_timeout_duration: user_timeout, pages: ig_pages, ..Default::default()
     };
     let seg = |t: u8, p: Vec<u8>| Segment { seg_type: t, payload: p }.pack();
     let ods_segs: Vec<(Vec<u8>, u64, u64)> = ods.iter().map(|d| (seg(SEG_ODS, d.pack()), d.width as u64, d.height as u64)).collect();
@@ -241,7 +278,12 @@ pub struct MenuClip {
 }
 
 pub fn build_menu_clip(buttons: &[MenuButton], o: &MenuOptions) -> Result<MenuClip, String> {
-    let menu = build_menu(buttons, o)?;
+    build_menu_pages_clip(&[buttons], o, 0)
+}
+
+/// Clip d'un menu de plusieurs pages (voir `build_menu_pages`).
+pub fn build_menu_pages_clip(pages: &[&[MenuButton]], o: &MenuOptions, user_timeout: u32) -> Result<MenuClip, String> {
+    let menu = build_menu_pages(pages, o, user_timeout)?;
     let m2ts = mux_ig_clip(&menu.specs, None)?;
     let clpi = make_clpi((m2ts.len() / 192) as u32, o.ics_pts, 5_388_536, *b"eng", 1501);
     Ok(MenuClip { m2ts, clpi, menu })

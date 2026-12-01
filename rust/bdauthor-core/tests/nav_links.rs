@@ -13,7 +13,7 @@ fn page() -> PageDesign {
 #[test]
 fn manual_neighbors_override_automatic_ones() {
     common::fr();
-    let info = PageInfo { r: PageRef(0), page: 0, pages: 2 };
+    let info = PageInfo { r: PageRef(0), page: 0, pages: 2, popup: false };
     let st = ButtonStyle::default();
     let mut d = page();
     let auto = sim_buttons(&info, &d, &st, 4);

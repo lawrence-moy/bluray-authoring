@@ -166,7 +166,7 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
     }
     let home = match m.designs.home { Some(Target::Main(q)) if q < np => q, _ => 0 };
     let style = &m.designs.style;
-    let buttons: Vec<Vec<SimButton>> = (0..np).map(|k| sim_buttons(&PageInfo { r: PageRef(k), page: k, pages: np }, &m.designs.free[k], style, n)).collect();
+    let buttons: Vec<Vec<SimButton>> = (0..np).map(|k| sim_buttons(&PageInfo { r: PageRef(k), page: k, pages: np, popup: false }, &m.designs.free[k], style, n)).collect();
     let effects: Vec<Vec<(Option<Dest>, Option<usize>)>> = buttons.iter().enumerate().map(|(k, bs)| bs.iter().map(|b| effect(b, k, np, home, n)).collect()).collect();
     let mut add = |severity: Severity, rule: Rule, place: Place, msg: String| out.push(Finding { severity, rule, place, msg });
 

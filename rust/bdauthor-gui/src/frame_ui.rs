@@ -21,6 +21,8 @@ enum Ratio { Free, Widget, R16x9, R4x3, Square }
 
 pub struct FramePicker {
     page: usize,
+    /// page du menu pop-up (et non du menu principal)
+    popup: bool,
     item: usize,
     /// vignette alternative de cette video (au lieu d'une « Image de la video » : ni recadrage, ni proportions du widget)
     thumb_of: Option<usize>,
@@ -54,8 +56,8 @@ pub struct FramePicker {
 
 impl FramePicker {
     /// Selecteur pour l'element `item` de la page `page` (une « Image de la video » dont la video est choisie).
-    pub fn new(model: &ProjectModel, page: usize, item: usize, base: &Path) -> Option<FramePicker> {
-        let it = model.designs.free.get(page)?.items.get(item)?;
+    pub fn new(model: &ProjectModel, page: usize, item: usize, popup: bool, base: &Path) -> Option<FramePicker> {
+        let it = bdauthor_core::editor::page_set(&model.designs, popup).get(page)?.items.get(item)?;
         let Kind::Image { frame: Some(f), .. } = &it.kind else { return None };
         let video = f.video?;
         let v = model.videos.get(video)?;
@@ -63,7 +65,7 @@ impl FramePicker {
         let title = bdauthor_core::editor::video_title(model, video);
         let rx = probe_async(&file, VIEW_W);
         Some(FramePicker {
-            page, item, thumb_of: None, cover: None, video, vfile: v.file.clone(), file, title, widget_ratio: it.w.max(1) as f64 / it.h.max(1) as f64,
+            page, popup, item, thumb_of: None, cover: None, video, vfile: v.file.clone(), file, title, widget_ratio: it.w.max(1) as f64 / it.h.max(1) as f64,
             frame: 0, crop: f.crop, ratio: if f.crop.is_some() { Ratio::Free } else { Ratio::Widget },
             info_rx: Some(rx), info: None, error: None, start_t: f.at, loader: None, tex: None, tex_frame: -1,
             tl: Timeline::new(STRIP_N, "barre_image"), playing: None, crop_drag: None,
@@ -80,7 +82,7 @@ impl FramePicker {
         let title = bdauthor_core::editor::video_title(model, video);
         let rx = probe_async(&file, VIEW_W);
         Some(FramePicker {
-            page: 0, item, thumb_of: None, cover: Some(sheet), video, vfile: v.file.clone(), file, title, widget_ratio: it.w.max(0.1) / it.h.max(0.1),
+            popup: false, page: 0, item, thumb_of: None, cover: Some(sheet), video, vfile: v.file.clone(), file, title, widget_ratio: it.w.max(0.1) / it.h.max(0.1),
             frame: 0, crop: f.crop, ratio: if f.crop.is_some() { Ratio::Free } else { Ratio::Widget },
             info_rx: Some(rx), info: None, error: None, start_t: f.at, loader: None, tex: None, tex_frame: -1,
             tl: Timeline::new(STRIP_N, "barre_image"), playing: None, crop_drag: None,
@@ -97,7 +99,7 @@ impl FramePicker {
         let title = bdauthor_core::editor::video_title(model, video);
         let rx = probe_async(&file, VIEW_W);
         Some(FramePicker {
-            page: 0, item: 0, thumb_of: Some(video), cover: None, video, vfile: v.file.clone(), file, title, widget_ratio: 16.0 / 9.0,
+            popup: false, page: 0, item: 0, thumb_of: Some(video), cover: None, video, vfile: v.file.clone(), file, title, widget_ratio: 16.0 / 9.0,
             frame: 0, crop: None, ratio: Ratio::Widget,
             info_rx: Some(rx), info: None, error: None, start_t: v.thumb_s.unwrap_or(1.0), loader: None, tex: None, tex_frame: -1,
             tl: Timeline::new(STRIP_N, "barre_image"), playing: None, crop_drag: None,
@@ -209,7 +211,7 @@ pub fn window(ctx: &egui::Context, fp: &mut FramePicker, model: &mut ProjectMode
                     changed = true;
                 }
             }
-        } else if let Some(Kind::Image { frame: Some(f), .. }) = model.designs.free.get_mut(fp.page).and_then(|d| d.items.get_mut(fp.item)).map(|it| &mut it.kind) {
+        } else if let Some(Kind::Image { frame: Some(f), .. }) = bdauthor_core::editor::page_set_mut(&mut model.designs, fp.popup).get_mut(fp.page).and_then(|d| d.items.get_mut(fp.item)).map(|it| &mut it.kind) {
             if ok_video && f.video == Some(fp.video) {
                 *f = VideoFrame { video: Some(fp.video), at: t, crop: fp.crop };
                 changed = true;

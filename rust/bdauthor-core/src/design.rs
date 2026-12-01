@@ -84,20 +84,35 @@ impl Target {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NavAction { Prev, Next, PlayAll, Goto }
+/// `Close` et `MainMenu` : boutons du menu pop-up seulement (fermer le menu, quitter la video pour le menu principal).
+pub enum NavAction { Prev, Next, PlayAll, Goto, Close, MainMenu }
 
 impl NavAction {
+    /// Actions proposees sur les pages du menu principal.
     pub const ALL: [NavAction; 4] = [NavAction::Prev, NavAction::Next, NavAction::PlayAll, NavAction::Goto];
+    /// Actions proposees sur les pages du menu pop-up.
+    pub const POPUP: [NavAction; 6] = [NavAction::Prev, NavAction::Next, NavAction::PlayAll, NavAction::Goto, NavAction::Close, NavAction::MainMenu];
     pub fn name(self) -> &'static str {
-        match self { NavAction::Prev => "precedent", NavAction::Next => "suivant", NavAction::PlayAll => "tout_lire", NavAction::Goto => "aller_a" }
+        match self {
+            NavAction::Prev => "precedent", NavAction::Next => "suivant", NavAction::PlayAll => "tout_lire", NavAction::Goto => "aller_a",
+            NavAction::Close => "fermer", NavAction::MainMenu => "menu_principal",
+        }
     }
-    pub fn from_name(s: &str) -> Option<Self> { Self::ALL.into_iter().find(|a| a.name() == s) }
+    pub fn from_name(s: &str) -> Option<Self> { Self::POPUP.into_iter().find(|a| a.name() == s) }
     pub fn default_text(self) -> &'static str {
-        match self { NavAction::Prev => tr("< Previous"), NavAction::Next => tr("Next >"), NavAction::PlayAll => tr("Play all"), NavAction::Goto => tr("Go to…") }
+        match self {
+            NavAction::Prev => tr("< Previous"), NavAction::Next => tr("Next >"), NavAction::PlayAll => tr("Play all"), NavAction::Goto => tr("Go to…"),
+            NavAction::Close => tr("Close"), NavAction::MainMenu => tr("Main menu"),
+        }
     }
     pub fn label(self) -> &'static str {
-        match self { NavAction::Prev => tr("Previous page"), NavAction::Next => tr("Next page"), NavAction::PlayAll => tr("Play all"), NavAction::Goto => tr("Go to a page or play a video") }
+        match self {
+            NavAction::Prev => tr("Previous page"), NavAction::Next => tr("Next page"), NavAction::PlayAll => tr("Play all"), NavAction::Goto => tr("Go to a page or play a video"),
+            NavAction::Close => tr("Close the pop-up menu"), NavAction::MainMenu => tr("Back to the main menu"),
+        }
     }
+    /// Action reservee au menu pop-up ?
+    pub fn popup_only(self) -> bool { matches!(self, NavAction::Close | NavAction::MainMenu) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -580,7 +595,7 @@ pub fn nav_applicable(action: NavAction, page: usize, pages: usize) -> bool {
     match action {
         NavAction::Prev => page > 0,
         NavAction::Next => page + 1 < pages,
-        NavAction::PlayAll | NavAction::Goto => true,
+        NavAction::PlayAll | NavAction::Goto | NavAction::Close | NavAction::MainMenu => true,
     }
 }
 
@@ -692,7 +707,7 @@ impl PageDesign {
         }
         // impasse : aucun bouton ni lien ne mene a une autre page (la touche Menu ramene toujours a l'accueil)
         let exits = self.items.iter().any(|i| match &i.kind {
-            Kind::Nav { action: NavAction::Prev | NavAction::Next | NavAction::Goto, .. } => true,
+            Kind::Nav { action: NavAction::Prev | NavAction::Next | NavAction::Goto | NavAction::Close | NavAction::MainMenu, .. } => true,
             _ => matches!(i.link(), Some(Target::Main(_) | Target::Stay(Some(_)) | Target::Audio(_, Some(_)))),
         });
         if !exits && page > 0 {
@@ -801,7 +816,8 @@ impl PageDesign {
                     put("video", video.map_or(Value::Null, |v| num(v as i32 + 1)));
                     if let Some(t) = link { put("target", t.to_value()); }
                     if let Some(t) = start { put("start_s", Value::Num(*t)); }
-                    if let (Some(c), Some(_)) = (chapter, start) { put("chapter", num(*c as i32)); }
+                    // chapitre lie (avec son instant) ; vignette du menu pop-up (sans video) : rang du chapitre dans la video en cours
+                    if let Some(c) = chapter.filter(|_| start.is_some() || video.is_none()) { put("chapter", num(c as i32)); }
                     if !label.is_empty() { put("caption", Value::Str(label.clone())); }
                     if let Some(t) = thumb_at { put("image_s", Value::Num(*t)); }
                     if let Some(r) = ret.to_value() { put("return_to", r); }
@@ -877,7 +893,7 @@ impl PageDesign {
                     let video = one("video");
                     let num = |key: &str| e.get(key).and_then(Value::as_f64).map(|x| x.max(0.0));
                     Kind::Slot { thumb_h: at("thumbnail_h")?, video, link: link()?, start: num("start_s"),
-                                 chapter: num("start_s").and_then(|_| e.get("chapter").and_then(Value::as_f64)).map(|c| c.max(0.0) as u32), label: st("caption").unwrap_or("").to_string(),
+                                 chapter: num("start_s").map(|_| ()).or(if video.is_none() { Some(()) } else { None }).and_then(|_| e.get("chapter").and_then(Value::as_f64)).map(|c| c.max(0.0) as u32), label: st("caption").unwrap_or("").to_string(),
                                  thumb_at: num("image_s"), ret: SlotReturn::from_value(e.get("return_to")) }
                 }
                 "navigation" => {
@@ -994,10 +1010,75 @@ pub struct Designs {
     pub style: ButtonStyle,
     /// Page d'accueil (touche TOP MENU et ouverture du disque) ; `None` = page 1.
     pub home: Option<Target>,
+    /// Menu pop-up affiche pendant la lecture des videos (touche POP UP MENU) ; `None` = pas de menu pop-up.
+    pub popup: Option<Popup>,
+}
+
+/// Ou mene le bouton « Menu principal » d'un menu pop-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopupReturn {
+    /// page d'accueil du menu
+    #[default]
+    Home,
+    /// page d'ou la video a ete lancee (l'accueil pour une video lancee autrement)
+    Origin,
+}
+
+impl PopupReturn {
+    pub fn name(self) -> &'static str { match self { PopupReturn::Home => "accueil", PopupReturn::Origin => "origine" } }
+    pub fn from_name(s: &str) -> Option<Self> { [PopupReturn::Home, PopupReturn::Origin].into_iter().find(|r| r.name() == s) }
+    pub fn label(self) -> &'static str {
+        match self { PopupReturn::Home => tr("Home page"), PopupReturn::Origin => tr("Page the video was launched from") }
+    }
+}
+
+/// Menu pop-up : un seul modele pour tout le projet, repris pour chaque video concernee au moment de la generation.
+/// Dans ses pages, une destination `Target::Main(q)` (et la sortie d'un reglage) designe la page q **du pop-up** (le film continue) ;
+/// une vignette de chapitre (`Kind::Slot`) montre toujours la video en cours : `video` est ignore et `chapter` est le **rang**
+/// (1, 2, ...) du chapitre dans cette video (une video qui a moins de chapitres n'a pas cette vignette) ; `start` est ignore.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Popup {
+    pub pages: Vec<PageDesign>,
+    /// fermeture automatique au bout de tant de secondes sans touche pressee (`None` : reste ouvert)
+    pub timeout_s: Option<u32>,
+    /// destination des boutons « Menu principal »
+    pub menu_return: PopupReturn,
+    /// videos sans menu pop-up (0-based)
+    pub excluded: Vec<usize>,
+}
+
+impl Popup {
+    pub fn to_value(&self) -> Value {
+        let mut o = vec![("pages".to_string(), Value::Arr(self.pages.iter().map(PageDesign::to_value).collect()))];
+        if let Some(t) = self.timeout_s { o.push(("timeout_s".into(), Value::Num(t as f64))); }
+        if self.menu_return != PopupReturn::default() { o.push(("menu_return".into(), Value::Str(self.menu_return.name().into()))); }
+        if !self.excluded.is_empty() {
+            o.push(("excluded_videos".into(), Value::Arr(self.excluded.iter().map(|v| Value::Num((v + 1) as f64)).collect())));
+        }
+        Value::Obj(o)
+    }
+    pub fn from_value(v: &Value) -> Result<Self, String> {
+        let mut p = Popup::default();
+        if let Some(pages) = v.get("pages").and_then(Value::as_array) {
+            for (k, page) in pages.iter().enumerate() {
+                p.pages.push(PageDesign::from_value(page).map_err(|e| trf!("pop-up page {}: {}", k + 1, e))?);
+            }
+        }
+        p.timeout_s = v.get("timeout_s").and_then(Value::as_f64).filter(|t| *t >= 1.0).map(|t| t.round().min(3600.0) as u32);
+        if let Some(r) = v.get("menu_return").and_then(Value::as_str) {
+            p.menu_return = PopupReturn::from_name(r).ok_or_else(|| trf!("pop-up menu: unknown return “{}”", r))?;
+        }
+        if let Some(a) = v.get("excluded_videos").and_then(Value::as_array) {
+            p.excluded = a.iter().filter_map(Value::as_f64).filter(|x| *x >= 1.0).map(|x| x.round() as usize - 1).collect();
+        }
+        Ok(p)
+    }
+    /// La video `v` a-t-elle le menu pop-up ?
+    pub fn covers(&self, v: usize) -> bool { !self.pages.is_empty() && !self.excluded.contains(&v) }
 }
 
 impl Designs {
-    pub fn is_empty(&self) -> bool { self.free.is_empty() && self.style == ButtonStyle::default() && self.home.is_none() }
+    pub fn is_empty(&self) -> bool { self.free.is_empty() && self.style == ButtonStyle::default() && self.home.is_none() && self.popup.is_none() }
 
     /// Pages du menu.
     pub fn pages(&self) -> &[PageDesign] { &self.free }
@@ -1036,7 +1117,10 @@ impl Designs {
     }
 
     pub fn swap_videos(&mut self, a: usize, b: usize) {
-        for d in &mut self.free {
+        if let Some(p) = &mut self.popup {
+            for v in &mut p.excluded { *v = if *v == a { b } else if *v == b { a } else { *v }; }
+        }
+        for d in self.free.iter_mut().chain(self.popup.iter_mut().flat_map(|p| p.pages.iter_mut())) {
             for it in &mut d.items {
                 if let Kind::Slot { video: Some(v), .. } | Kind::Image { frame: Some(VideoFrame { video: Some(v), .. }), .. } = &mut it.kind { *v = if *v == a { b } else if *v == b { a } else { *v }; }
                 if let Some(Some(t)) = it.targets_mut() { t.swap_videos(a, b); }
@@ -1070,7 +1154,11 @@ impl Designs {
 
     /// Retire une video : ses vignettes restent en place sans video, les destinations vers elle sont effacees, les suivantes renumerotees.
     pub fn remove_video(&mut self, i: usize) {
-        for d in &mut self.free {
+        if let Some(p) = &mut self.popup {
+            p.excluded.retain(|v| *v != i);
+            for v in &mut p.excluded { if *v > i { *v -= 1; } }
+        }
+        for d in self.free.iter_mut().chain(self.popup.iter_mut().flat_map(|p| p.pages.iter_mut())) {
             for it in &mut d.items {
                 let video = match &mut it.kind {
                     Kind::Slot { video, .. } => Some(video),
@@ -1095,6 +1183,7 @@ impl Designs {
         let mut o = vec![("pages".to_string(), Value::Arr(self.free.iter().map(PageDesign::to_value).collect()))];
         if self.style != ButtonStyle::default() { o.push(("button_style".into(), self.style.to_value())); }
         if let Some(h) = self.home { o.push(("home".into(), h.to_value())); }
+        if let Some(p) = &self.popup { o.push(("popup".into(), p.to_value())); }
         Value::Obj(o)
     }
 
@@ -1107,6 +1196,7 @@ impl Designs {
         }
         if let Some(h) = v.get("home") { d.home = Some(Target::from_value(h).ok_or(tr("invalid home page"))?); }
         if let Some(st) = v.get("button_style") { d.style = ButtonStyle::from_value(st).map_err(|e| trf!("button style: {}", e))?; }
+        if let Some(p) = v.get("popup") { d.popup = Some(Popup::from_value(p)?); }
         Ok(d)
     }
 }

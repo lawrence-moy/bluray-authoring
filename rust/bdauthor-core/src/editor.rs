@@ -12,24 +12,51 @@ pub struct PageRef(pub usize);
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageInfo {
     pub r: PageRef,
-    /// rang de la page (0-based) et nombre de pages du menu
+    /// rang de la page (0-based) et nombre de pages du menu (ou du menu pop-up)
     pub page: usize,
     pub pages: usize,
+    /// page du menu pop-up (`Designs::popup`) plutot que du menu principal
+    pub popup: bool,
+}
+
+/// Pages du menu principal (`popup` faux) ou du menu pop-up.
+pub fn page_set(d: &Designs, popup: bool) -> &[PageDesign] {
+    if popup { d.popup.as_ref().map_or(&[], |p| p.pages.as_slice()) } else { &d.free }
+}
+
+/// Pages du menu principal ou du menu pop-up, a modifier (le menu pop-up est cree au besoin).
+pub fn page_set_mut(d: &mut Designs, popup: bool) -> &mut Vec<PageDesign> {
+    if popup { &mut d.popup.get_or_insert_with(Default::default).pages } else { &mut d.free }
+}
+
+/// Applique `f` aux pages du menu principal, ou a celles du menu pop-up presentees comme des pages de menu (`free`) : les
+/// fonctions qui renumerotent les destinations (suppression, deplacement, transfert) servent ainsi aux deux. Dans le pop-up,
+/// une destination de page vise une page du pop-up ; la page d'accueil n'est pas concernee.
+pub fn with_page_set<R>(d: &mut Designs, popup: bool, f: impl FnOnce(&mut Designs) -> R) -> R {
+    if !popup { return f(d); }
+    let mut tmp = Designs { free: std::mem::take(page_set_mut(d, true)), style: d.style.clone(), ..Default::default() };
+    let r = f(&mut tmp);
+    *page_set_mut(d, true) = tmp.free;
+    r
 }
 
 impl PageInfo {
-    pub fn design<'a>(&self, d: &'a Designs) -> Option<&'a PageDesign> { d.free.get(self.page) }
-    pub fn design_mut<'a>(&self, d: &'a mut Designs) -> Option<&'a mut PageDesign> { d.free.get_mut(self.page) }
+    pub fn design<'a>(&self, d: &'a Designs) -> Option<&'a PageDesign> { page_set(d, self.popup).get(self.page) }
+    pub fn design_mut<'a>(&self, d: &'a mut Designs) -> Option<&'a mut PageDesign> {
+        if self.popup && d.popup.is_none() { return None; }
+        page_set_mut(d, self.popup).get_mut(self.page)
+    }
     pub fn set_design(&self, d: &mut Designs, design: PageDesign) {
-        if let Some(x) = d.free.get_mut(self.page) { *x = design; }
+        if let Some(x) = self.design_mut(d) { *x = design; }
     }
     /// Supprime la page (les destinations qui y menaient perdent leur cible, les suivantes sont renumerotees).
     pub fn remove_design(&self, d: &mut Designs) {
-        if self.page < d.free.len() { d.free.remove(self.page); d.page_removed(self.page); }
+        let page = self.page;
+        with_page_set(d, self.popup, |d| if page < d.free.len() { d.free.remove(page); d.page_removed(page); });
     }
     /// Texte du selecteur de pages.
     pub fn label(&self, m: &ProjectModel) -> String {
-        let name = m.designs.free.get(self.page).map(|d| d.name.clone()).unwrap_or_default();
+        let name = page_set(&m.designs, self.popup).get(self.page).map(|d| d.name.clone()).unwrap_or_default();
         if name.is_empty() { format!("Page {}", self.page + 1) } else { format!("{}. {name}", self.page + 1) }
     }
 }
@@ -43,7 +70,13 @@ pub fn video_title(m: &ProjectModel, i: usize) -> String {
 /// Pages du menu, dans l'ordre.
 pub fn list_pages(m: &ProjectModel) -> Vec<PageInfo> {
     let np = m.designs.free.len();
-    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np }).collect()
+    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, popup: false }).collect()
+}
+
+/// Pages du menu pop-up, dans l'ordre.
+pub fn list_popup_pages(m: &ProjectModel) -> Vec<PageInfo> {
+    let np = page_set(&m.designs, true).len();
+    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, popup: true }).collect()
 }
 
 // ------------------------------------------------------------------ souris
@@ -489,10 +522,34 @@ pub fn copy_decor(src: &PageDesign, target: PageDesign) -> PageDesign {
 
 /// Ajoute une page vierge a la fin du menu et retourne son indice (les autres pages ne changent pas).
 pub fn add_free_page(m: &mut ProjectModel) -> usize {
-    let k = m.designs.free.len();
+    add_page_in(m, false)
+}
+
+/// Page de depart du menu pop-up : bandeau translucide en bas de l'ecran, titre « Chapitres », vignettes des chapitres 1 a 4 de
+/// la video en cours et bouton « Fermer ».
+pub fn starter_popup_page() -> PageDesign {
+    use crate::design::Align;
+    let mut band = Item::shape(crate::cover::ShapeKind::Rect, 0, 700, 1920, 380);
+    if let Kind::Shape { paint, .. } = &mut band.kind { paint.fill = Some([0, 0, 0]); paint.stroke = None; paint.opacity = 70; }
+    let mut title = Item::text(crate::i18n::tr("Chapters"), 120, 720, 400, 64, 44);
+    if let Kind::Text { align, .. } = &mut title.kind { *align = Align::Left; }
+    let mut items = vec![band, title];
+    for k in 0..4 {
+        let mut s = Item::video_slot(120 + 320 * k, 800, 280, 220, 160, 0, None, "");
+        if let Kind::Slot { video, chapter, .. } = &mut s.kind { *video = None; *chapter = Some(k as u32 + 1); }
+        items.push(s);
+    }
+    items.push(Item::nav(NavAction::Close, 1640, 870, 200, 80));
+    PageDesign { name: crate::i18n::tr("Chapters").into(), items, ..Default::default() }
+}
+
+/// Ajoute une page vierge a la fin du menu principal ou du menu pop-up ; retourne son rang.
+pub fn add_page_in(m: &mut ProjectModel, popup: bool) -> usize {
+    let pages = page_set_mut(&mut m.designs, popup);
+    let k = pages.len();
     let mut d = PageDesign::blank_free(k);
     d.name = format!("Page {}", k + 1);
-    m.designs.free.push(d);
+    pages.push(d);
     k
 }
 
@@ -603,6 +660,8 @@ pub fn sim_buttons(info: &PageInfo, design: &PageDesign, style: &crate::style::B
                 NavAction::Next => Some(SimAction::Next),
                 NavAction::PlayAll => Some(SimAction::PlayAllVideos),
                 NavAction::Goto => target.map(SimAction::Go),
+                // boutons du menu pop-up : sans effet sur une page du menu principal (non generes)
+                NavAction::Close | NavAction::MainMenu => None,
             },
             _ => it.link().map(SimAction::Go),
         };
@@ -660,7 +719,11 @@ pub fn swap_pages(m: &mut ProjectModel, a: usize, b: usize) {
 
 /// Deplace la page generique `from` a la place `to` (les autres glissent) ; destinations, retours et accueil suivent leur page.
 pub fn move_page(m: &mut ProjectModel, from: usize, to: usize) {
-    let d = &mut m.designs;
+    move_page_in(&mut m.designs, from, to)
+}
+
+/// Deplace une page de `d.free` (voir `with_page_set` pour le menu pop-up) en renumerotant les destinations.
+pub fn move_page_in(d: &mut Designs, from: usize, to: usize) {
     let n = d.free.len();
     if from >= n || to >= n || from == to { return; }
     let pg = d.free.remove(from);

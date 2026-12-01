@@ -25,6 +25,22 @@ pub const ADD_RI_INSN: u32 = 0x5040_0003;
 /// SET_STREAM (groupe SET, sous-groupe SETSYSTEM), deux operandes immediats.
 pub const SET_STREAM_INSN: u32 = 0x51C0_0001;
 
+/// LINK_MK (groupe BRANCH, sous-groupe PLAY, option 5), operande immediat : repere de la playlist en cours. Commande de bouton
+/// seulement : saut a ce repere sans relancer la playlist (menu pop-up pendant la lecture).
+pub const LINK_MK_INSN: u32 = 0x2285_0000;
+/// POPUP_OFF (groupe SET, sous-groupe SETSYSTEM, option 7), sans operande : ferme le menu pop-up.
+pub const POPUP_OFF_INSN: u32 = 0x1100_0007;
+/// SET_BUTTON_PAGE (groupe SET, sous-groupe SETSYSTEM, option 3), deux operandes immediats.
+pub const SET_BUTTON_PAGE_INSN: u32 = 0x51C0_0003;
+
+/// Affiche la page `page` du menu IG en cours et y selectionne le bouton `button` (identifiant de l'ICS ; `None` : le bouton
+/// choisi par defaut dans la page). Operandes comme les lit libbluray (hdmv_vm) : dst = bouton (bit 31 : bouton valide,
+/// bits 0-15), src = page (bit 31 : page valide, bits 0-7) ; bit 30 de src a 0 : les effets de la page sont joues.
+/// Non verifie sur lecteur materiel.
+pub fn set_button_page(page: u8, button: Option<u16>) -> Command {
+    Command::new(SET_BUTTON_PAGE_INSN, button.map_or(0, |b| 0x8000_0000 | b as u32), 0x8000_0000 | page as u32)
+}
+
 /// Reglage des sous-titres (PSR2) : `Some(k)` affiche la piste PG k (0-based), `None` masque les sous-titres sans changer de
 /// piste. Operande dst : bit 15 = numero de piste valide (bits 0-11, 1-based), bit 14 = affichage.
 pub fn set_pg_stream(track: Option<usize>) -> Command {

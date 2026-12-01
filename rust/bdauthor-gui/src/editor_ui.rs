@@ -99,6 +99,8 @@ enum SlotShow {
     /// video, instant de la miniature (sinon celui de la video), libelle (vide : titre de la video)
     Video(usize, Option<f64>, String),
     Missing,
+    /// rien a montrer, avec un texte a la place du libelle (menu pop-up : chapitre absent de la video d'apercu)
+    Note(String),
 }
 
 
@@ -149,13 +151,13 @@ fn ico(s: &str) -> egui::RichText { egui::RichText::new(s).size(ICON) }
 enum NewWidget { Text, Image, VideoFrame, VideoSlot, ChapterSlot, Nav(NavAction), Rect, Line }
 
 /// Icones de la palette : (element, icone, nom).
-fn palette() -> Vec<(NewWidget, &'static str, String)> {
+fn palette(popup: bool) -> Vec<(NewWidget, &'static str, String)> {
     let mut v = vec![
         (NewWidget::Text, "🔤", tr("Text").to_string()),
         (NewWidget::Image, "🖼", tr("Image (PNG, JPEG, SVG…)").to_string()),
         (NewWidget::VideoFrame, "📷", tr("Video image (a frame of a project video, chosen by its time)").to_string()),
-        (NewWidget::VideoSlot, "🎬", tr("Video thumbnail (plays from the start)").to_string()),
-        (NewWidget::ChapterSlot, "🎞", tr("Chapter thumbnail (plays from a time)").to_string()),
+        (NewWidget::VideoSlot, "🎬", if popup { tr("Thumbnail of the video being played (back to its start)") } else { tr("Video thumbnail (plays from the start)") }.to_string()),
+        (NewWidget::ChapterSlot, "🎞", if popup { tr("Chapter thumbnail of the video being played (chapter chosen by its number)") } else { tr("Chapter thumbnail (plays from a time)") }.to_string()),
         (NewWidget::Rect, "", tr("Rectangle (fill, border, rounded corners)").to_string()),
         (NewWidget::Line, "", tr("Line (solid, dashed, arrowheads)").to_string()),
     ];
@@ -165,8 +167,17 @@ fn palette() -> Vec<(NewWidget, &'static str, String)> {
 }
 
 /// Nouvel element a sa place par defaut (une image n'a pas encore de fichier).
-fn new_widget(w: NewWidget, first_video: Option<usize>) -> Item {
+/// `popup` : page du menu pop-up (une vignette y montre la video en cours : pas de video choisie, chapitre par son rang).
+fn new_widget(w: NewWidget, first_video: Option<usize>, popup: bool) -> Item {
     match w {
+        NewWidget::VideoSlot | NewWidget::ChapterSlot if popup => {
+            let mut it = Item::video_slot(100, 800, 280, 220, 160, 0, None, "");
+            if let Kind::Slot { video, chapter, .. } = &mut it.kind {
+                *video = None;
+                *chapter = (w == NewWidget::ChapterSlot).then_some(1);
+            }
+            it
+        }
         NewWidget::Text => Item::text(tr("Text"), 660, 470, 600, 120, 60),
         NewWidget::Image => Item { x: 100, y: 100, w: 400, h: 300, kind: Kind::Image { path: String::new(), link: None, frame: None }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 },
         NewWidget::VideoFrame => Item::video_frame(660, 300, 600, 338, first_video, 1.0),
@@ -319,13 +330,90 @@ fn destination_combo(ui: &mut egui::Ui, target: &mut Option<Target>, targets: &[
 }
 
 impl App {
+    /// Pages affichees dans l'editeur : celles du menu principal, ou celles du menu pop-up (`popup_mode`).
     pub(crate) fn pages(&self) -> Vec<PageInfo> {
-        list_pages(&self.model)
+        if self.popup_mode { bdauthor_core::editor::list_popup_pages(&self.model) } else { list_pages(&self.model) }
+    }
+
+    /// Passe de l'edition du menu principal a celle du menu pop-up (ou l'inverse).
+    pub(crate) fn set_popup_mode(&mut self, on: bool) {
+        if self.popup_mode == on { return; }
+        self.popup_mode = on;
+        self.cur = None;
+        self.sel_item = None;
+        self.extra_sel.clear();
+        self.drag = None;
+        self.sim = None;
+        self.tree_pages.clear();
+        self.tree_layers_closed.clear();
+        self.edit_gen += 1;
+    }
+
+    /// Reglages du menu pop-up (modele commun a toutes les videos) et video montree dans l'apercu.
+    fn popup_settings_ui(&mut self, ui: &mut egui::Ui, info: &PageInfo) {
+        use bdauthor_core::design::PopupReturn;
+        let n = self.model.videos.len();
+        let mut changed = false;
+        crate::help(ui, tr("Shown over the video being played with the remote's POP UP MENU key; the video keeps playing underneath. A single model for all videos: chapter thumbnails show the chapters of the video being played."));
+        let labels: Vec<String> = (0..n).map(|v| trf!("Video {}. {}", v + 1, video_title(&self.model, v))).collect();
+        if n > 0 {
+            let cur = self.popup_preview.min(n - 1);
+            egui::ComboBox::from_label(tr("Preview with")).selected_text(labels[cur].clone()).show_ui(ui, |ui| {
+                for (v, l) in labels.iter().enumerate() {
+                    if ui.selectable_label(cur == v, l).clicked() && cur != v { self.popup_preview = v; self.edit_gen += 1; }
+                }
+            });
+        }
+        let first_page = info.page == 0;
+        let Some(p) = self.model.designs.popup.as_mut() else { return };
+        ui.separator();
+        ui.strong(tr("Pop-up menu"));
+        let mut auto = p.timeout_s.is_some();
+        if ui.checkbox(&mut auto, tr("Close automatically if nothing is pressed")).changed() {
+            p.timeout_s = if auto { Some(20) } else { None };
+            changed = true;
+        }
+        if let Some(t) = p.timeout_s.as_mut() {
+            ui.horizontal(|ui| {
+                ui.label(tr("after"));
+                changed |= ui.add(egui::DragValue::new(t).range(5..=600).suffix(" s")).changed();
+            });
+        }
+        egui::ComboBox::from_label(tr("“Main menu” button leads to")).selected_text(p.menu_return.label()).show_ui(ui, |ui| {
+            for r in [PopupReturn::Home, PopupReturn::Origin] {
+                if ui.selectable_label(p.menu_return == r, r.label()).clicked() && p.menu_return != r { p.menu_return = r; changed = true; }
+            }
+        });
+        ui.label(tr("Videos with this pop-up menu:"));
+        for (v, l) in labels.iter().enumerate() {
+            let mut on = !p.excluded.contains(&v);
+            if ui.checkbox(&mut on, l).changed() {
+                if on { p.excluded.retain(|x| *x != v); } else { p.excluded.push(v); p.excluded.sort_unstable(); }
+                changed = true;
+            }
+        }
+        crate::help(ui, tr("“Play all” has no pop-up menu, nor a video whose size differs from the menu's."));
+        // cadence des animations : celle de la premiere page vaut pour tout le pop-up (un seul menu sur le disque)
+        if first_page {
+            if let Some(d) = p.pages.first_mut() {
+                ui.separator();
+                ui.strong(tr("Button animations"));
+                let def = bdauthor_core::design::DEFAULT_ANIM_FPS;
+                let cur = if d.anim_fps == 0 { def } else { d.anim_fps };
+                egui::ComboBox::from_label(tr("frames per second")).selected_text(cur.to_string()).show_ui(ui, |ui| {
+                    for f in [4, 6, 8, 12, 25] {
+                        if ui.selectable_label(cur == f, f.to_string()).clicked() && cur != f { d.anim_fps = if f == def { 0 } else { f }; changed = true; }
+                    }
+                });
+            }
+        }
+        if changed { self.bump(); }
     }
 
     /// Destinations d'un bouton « Aller a » ou d'un element cliquable : (cible, libelle) ; les pages, puis les videos a lire.
     fn page_targets(&self) -> Vec<(Target, String)> {
-        let mut out: Vec<(Target, String)> = self.pages().into_iter().map(|p| (Target::Main(p.page), trf!("Page: {}", p.label(&self.model)))).collect();
+        let popup = self.popup_mode;
+        let mut out: Vec<(Target, String)> = self.pages().into_iter().map(|p| (Target::Main(p.page), if popup { trf!("Pop-up page: {}", p.label(&self.model)) } else { trf!("Page: {}", p.label(&self.model)) })).collect();
         for v in 0..self.model.videos.len() {
             out.push((Target::Video(v), trf!("Play video {}. {}", v + 1, video_title(&self.model, v))));
         }
@@ -418,6 +506,23 @@ impl App {
     fn slot_plan(&self, info: &PageInfo) -> Vec<SlotShow> {
         let Some(d) = info.design(&self.model.designs) else { return vec![] };
         let n = self.model.videos.len();
+        if info.popup {
+            // menu pop-up : la video d'apercu, au debut ou au chapitre de ce rang
+            if n == 0 { return d.items.iter().filter(|it| matches!(it.kind, Kind::Slot { .. })).map(|_| SlotShow::Missing).collect(); }
+            let v = self.popup_preview.min(n - 1);
+            let ve = &self.model.videos[v];
+            let chapters = ve.chapter_list(self.durations.get(&ve.file).copied());
+            return d.items.iter().filter_map(|it| {
+                let Kind::Slot { chapter, label, .. } = &it.kind else { return None };
+                Some(match chapter {
+                    None => SlotShow::Video(v, None, if label.is_empty() { video_title(&self.model, v) } else { label.clone() }),
+                    Some(r) => match chapters.get((*r as usize).wrapping_sub(1)) {
+                        Some((t, name)) => SlotShow::Video(v, Some(*t), if label.is_empty() { name.clone() } else { label.clone() }),
+                        None => SlotShow::Note(trf!("(no chapter {} in this video)", r)),
+                    },
+                })
+            }).collect();
+        }
         d.items.iter().filter_map(|it| {
             let Kind::Slot { start, label, thumb_at, .. } = &it.kind else { return None };
             Some(match it.fixed_video() {
@@ -469,6 +574,11 @@ impl App {
     pub(crate) fn page_visual(&self, info: &PageInfo) -> (Option<String>, Option<String>) {
         use bdauthor_core::design::PageVisual;
         let nz = |s: &String| (!s.is_empty()).then(|| s.clone());
+        // menu pop-up : pas de fond, il se pose sur la video en cours (celle choisie pour l'apercu)
+        if info.popup {
+            let n = self.model.videos.len();
+            return (None, (n > 0).then(|| self.model.videos[self.popup_preview.min(n - 1)].file.clone()));
+        }
         match info.design(&self.model.designs).map(|d| &d.bg.visual) {
             Some(PageVisual::Image(f)) => (Some(f.clone()), None),
             Some(PageVisual::Video(f, _)) => (None, Some(f.clone())),
@@ -496,7 +606,7 @@ impl App {
     fn slot_sources(&self, info: &PageInfo) -> Vec<(String, f64)> {
         self.slot_plan(info).into_iter().filter_map(|s| match s {
             SlotShow::Video(v, at, _) => { let (f, a) = self.video_thumb(v); Some((f, at.unwrap_or(a))) }
-            SlotShow::Missing => None,
+            SlotShow::Missing | SlotShow::Note(_) => None,
         }).collect()
     }
 
@@ -509,6 +619,7 @@ impl App {
                     (if label.is_empty() { video_title(&self.model, v) } else { label }, Some((f, at.unwrap_or(a))))
                 }
                 SlotShow::Missing => (tr("(choose a video)").to_string(), None),
+                SlotShow::Note(t) => (t, None),
             };
             let (file, at) = src.unwrap_or((String::new(), 0.0));
             let ms = (at * 1000.0).round() as i64;
@@ -647,6 +758,17 @@ impl App {
                 ui.label(tr("Add videos in the “Videos” tab to compose the menu pages."));
                 return;
             }
+            if self.popup_mode {
+                ui.label(tr("No pop-up menu yet."));
+                if ui.button(tr("Create the pop-up menu")).on_hover_text(tr("A translucent band at the bottom of the screen with the first chapters of the video being played and a “Close” button; everything stays editable")).clicked() {
+                    bdauthor_core::editor::page_set_mut(&mut self.model.designs, true).push(bdauthor_core::editor::starter_popup_page());
+                    self.cur = Some(PageRef(0));
+                    self.sel_item = None;
+                    self.bump();
+                }
+                crate::help(ui, tr("The pop-up menu opens over the video with the remote's POP UP MENU key, without stopping it: chapters, audio and subtitles, back to the main menu…"));
+                return;
+            }
             ui.label(tr("No menu page."));
             if ui.button(tr("Create starter pages")).on_hover_text(tr("A grid of video thumbnails, then a chapter page per video that has chapters; everything stays editable")).clicked() && !self.create_starter_pages() {
                 self.notice = tr("Starter pages: the duration of videos with automatic chapters is being read, try again in a moment.").into();
@@ -662,7 +784,9 @@ impl App {
         let custom = info.design(&self.model.designs).is_some();
 
         ui.horizontal_wrapped(|ui| {
-            if self.sim.is_none() {
+            if self.popup_mode {
+                ui.label(egui::RichText::new(tr("Pop-up menu: shown over the video being played (preview on an image of the video chosen in the page settings)")).weak());
+            } else if self.sim.is_none() {
                 if ui.button(tr("▶ Simulate the remote control")).on_hover_text(tr("Browse the menu as on a player: arrows, Enter, Esc")).clicked() {
                     self.sim = Some(crate::sim_ui::Sim::default());
                     self.sel_item = None;
@@ -682,7 +806,7 @@ impl App {
             let mut pick_image = false;
             // palette : glisser une icone sur l'apercu pour placer l'element, ou cliquer pour l'ajouter a sa place par defaut
             let first = (!self.model.videos.is_empty()).then_some(0);
-            let palette = palette();
+            let palette = palette(info.popup);
             ui.horizontal_wrapped(|ui| {
                 for (w, icon, name) in &palette {
                     let b = ui.add(egui::Button::new(egui::RichText::new(*icon).size(27.0)).min_size(vec2(48.0, 48.0)).sense(Sense::click_and_drag()))
@@ -702,7 +826,7 @@ impl App {
                     if b.drag_started() { egui::DragAndDrop::set_payload(ui.ctx(), *w); }
                     if b.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
                     if b.clicked() {
-                        if *w == NewWidget::Image { pick_image = true; } else { add = Some(new_widget(*w, first)); }
+                        if *w == NewWidget::Image { pick_image = true; } else { add = Some(new_widget(*w, first, info.popup)); }
                     }
                 }
                 ui.separator();
@@ -781,6 +905,14 @@ impl App {
         let probs: Vec<bdauthor_core::design::Problem> = match info.design(&self.model.designs).filter(|_| custom) {
             Some(d) => {
                 let targets = self.page_targets();
+                // menu pop-up : une vignette sans video montre la video en cours (pas d'avertissement « sans video »)
+                let popup_copy;
+                let d = if info.popup && !self.model.videos.is_empty() {
+                    let mut c = d.clone();
+                    for it in &mut c.items { if let Kind::Slot { video: video @ None, .. } = &mut it.kind { *video = Some(0); } }
+                    popup_copy = c;
+                    &popup_copy
+                } else { d };
                 let mut probs = d.validate_items(info.page, info.pages, self.model.videos.len());
                 probs.extend(d.check_targets(&|t| targets.iter().any(|(x, _)| *x == t.without_exit()) && t.exit().map_or(true, |q| targets.iter().any(|(x, _)| *x == Target::Main(q)))));
                 probs
@@ -863,7 +995,7 @@ impl App {
         if self.sim.is_none() && custom {
             if let Some(w) = egui::DragAndDrop::payload::<NewWidget>(ctx) {
                 if let Some(pos) = ctx.pointer_hover_pos().filter(|p| rect.contains(*p)) {
-                    let mut it = new_widget(*w, (!self.model.videos.is_empty()).then_some(0));
+                    let mut it = new_widget(*w, (!self.model.videos.is_empty()).then_some(0), info.popup);
                     let (px, py) = to_plane(pos);
                     let step = self.snap_px.max(1);
                     let g = |v: i32| if self.snap { (v + step / 2).div_euclid(step) * step } else { v };
@@ -1370,6 +1502,11 @@ impl App {
         // la page affichee : fond et page d'accueil
         // un element selectionne : seuls ses reglages sont affiches (ceux de la page reviennent quand rien n'est selectionne)
         let widget = info.design(&self.model.designs).is_some() && self.sel_item.is_some();
+        if !widget && info.popup {
+            ui.heading(tr("Pop-up menu page"));
+            self.popup_settings_ui(ui, &info);
+            return;
+        }
         if !widget {
             ui.heading(tr("Page"));
             ui.horizontal_wrapped(|ui| {
@@ -1527,6 +1664,9 @@ impl App {
         let mut anim_preview = self.anim_preview;
         let page_fps = info.design(&self.model.designs).map_or(0, |d| d.anim_fps);
         let page_fps = if page_fps == 0 { bdauthor_core::design::DEFAULT_ANIM_FPS } else { page_fps };
+        let popup = info.popup;
+        // menu pop-up : rangs de chapitre proposes (au moins 12, sinon le plus grand nombre de chapitres d'une video)
+        let max_rank = self.model.videos.iter().map(|v| v.chapter_list(self.durations.get(&v.file).copied()).len()).max().unwrap_or(0).max(12) as u32;
         {
             let Some(d) = info.design_mut(&mut self.model.designs) else { return };
             let Some(it) = d.items.get_mut(i) else { self.sel_item = None; return };
@@ -1549,6 +1689,27 @@ impl App {
             if min_side > 0 { changed |= crate::rotation_field(ui, &mut it.rot); }
             let h = it.h;
             match &mut it.kind {
+                Kind::Slot { thumb_h, chapter, label, .. } if popup => {
+                    let mut lab = (h - *thumb_h).max(0);
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Label height:"));
+                        if ui.add(egui::DragValue::new(&mut lab).range(0..=(h - 8).max(0))).changed() {
+                            *thumb_h = (h - lab).max(8);
+                            changed = true;
+                        }
+                    });
+                    let rank_text = |c: Option<u32>| match c { None => tr("Start of the video").to_string(), Some(r) => trf!("Chapter {}", r) };
+                    egui::ComboBox::from_label(tr("Shows")).selected_text(rank_text(*chapter)).show_ui(ui, |ui| {
+                        for c in std::iter::once(None).chain((1..=max_rank).map(Some)) {
+                            if ui.selectable_label(*chapter == c, rank_text(c)).clicked() && *chapter != c { *chapter = c; changed = true; }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Label:"));
+                        changed |= ui.add(egui::TextEdit::singleline(label).hint_text(tr("(name of the chapter)"))).changed();
+                    });
+                    crate::help(ui, tr("Always the video being played. A click closes the menu and jumps to this chapter without restarting the video. A video with fewer chapters does not get this thumbnail."));
+                }
                 Kind::Slot { thumb_h, video, link, start, chapter, label, thumb_at, ret } => {
                     let mut lab = (h - *thumb_h).max(0);
                     ui.horizontal(|ui| {
@@ -1670,7 +1831,8 @@ impl App {
                         target.and_then(|t| page_targets.iter().find(|(x, _)| *x == t.without_exit()).map(|(_, l)| l.clone())).unwrap_or_else(|| tr("(destination not found: to choose)").to_string())
                     };
                     egui::ComboBox::from_label(tr("Destination")).selected_text(shown).show_ui(ui, |ui| {
-                        for a in NavAction::ALL {
+                        let actions: &[NavAction] = if popup { &NavAction::POPUP } else { &NavAction::ALL };
+                        for &a in actions {
                             if a == NavAction::Goto { continue; }
                             if ui.selectable_label(*action == a, a.label()).clicked() {
                                 changed = true;
@@ -1957,7 +2119,7 @@ impl App {
                 changed = true;
             }
         }
-        if pick_frame { self.frame_request = Some((info.r.0, i)); }
+        if pick_frame { self.frame_request = Some((info.r.0, i, info.popup)); }
         if let Some(horizontal) = set_h {
             if let Some(it) = info.design_mut(&mut self.model.designs).and_then(|d| d.items.get_mut(i)) {
                 if horizontal { it.h = 0; if it.w < 16 { it.w = 600; } } else { it.w = 0; if it.h < 16 { it.h = 300; } }
@@ -1997,12 +2159,24 @@ impl App {
             ui.label(tr("Add videos in the “Videos” tab."));
             return;
         }
+        // menu edite : le menu principal ou le menu pop-up (affiche pendant la lecture)
+        ui.horizontal(|ui| {
+            let mut on = self.popup_mode;
+            ui.selectable_value(&mut on, false, tr("Main menu")).on_hover_text(tr("Pages shown when the disc opens and by the TOP MENU key"));
+            ui.selectable_value(&mut on, true, tr("Pop-up menu")).on_hover_text(tr("Menu shown over the video being played (POP UP MENU key), without stopping it"));
+            if on != self.popup_mode { self.set_popup_mode(on); }
+        });
+        let popup = self.popup_mode;
+        if popup && bdauthor_core::editor::page_set(&self.model.designs, true).is_empty() {
+            ui.label(tr("No pop-up menu: create it from the preview area."));
+            return;
+        }
         let mut op: Option<LayerOp> = None;
         let info = self.current_info();
         let cur_k = match info.as_ref().map(|i| i.r) { Some(PageRef(k)) => Some(k), None => None };
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("+ Page")).on_hover_text(tr("Adds a blank page at the end")).clicked() {
-                let f = bdauthor_core::editor::add_free_page(&mut self.model);
+                let f = bdauthor_core::editor::add_page_in(&mut self.model, popup);
                 self.cur = Some(PageRef(f));
                 self.sel_item = None;
                 self.bump();
@@ -2011,21 +2185,22 @@ impl App {
                 op = Some(LayerOp::Add);
             }
             if ui.small_button(tr("+ all")).on_hover_text(tr("Expand all pages and layers")).clicked() {
-                for k in 0..self.model.designs.free.len() { self.tree_pages.insert(k, true); }
+                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, popup).len() { self.tree_pages.insert(k, true); }
                 self.tree_layers_closed.clear();
             }
             if ui.small_button(tr("− all")).on_hover_text(tr("Collapse all pages")).clicked() {
-                for k in 0..self.model.designs.free.len() { self.tree_pages.insert(k, false); }
+                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, popup).len() { self.tree_pages.insert(k, false); }
             }
         });
-        let np = self.model.designs.free.len();
+        let np = bdauthor_core::editor::page_set(&self.model.designs, popup).len();
         if np == 0 {
             ui.label(tr("No page: add one."));
             return;
         }
-        let home_k = match self.model.designs.home { Some(Target::Main(p)) if p < np => p, _ => 0 };
-        let names: Vec<String> = self.model.designs.free.iter().enumerate().map(|(k, d)| if d.name.is_empty() { trf!("Page {}", k + 1) } else { d.name.clone() }).collect();
-        let all: Vec<PageDesign> = self.model.designs.free.clone();
+        // le menu pop-up n'a pas de page d'accueil
+        let home_k = if popup { usize::MAX } else { match self.model.designs.home { Some(Target::Main(p)) if p < np => p, _ => 0 } };
+        let names: Vec<String> = bdauthor_core::editor::page_set(&self.model.designs, popup).iter().enumerate().map(|(k, d)| if d.name.is_empty() { trf!("Page {}", k + 1) } else { d.name.clone() }).collect();
+        let all: Vec<PageDesign> = bdauthor_core::editor::page_set(&self.model.designs, popup).to_vec();
         let active = info.as_ref().map_or(0, |i| self.target_layer(i));
         let opened: Vec<bool> = (0..np).map(|k| self.page_open(k)).collect();
         let mut toggle_page: Option<usize> = None;
@@ -2278,7 +2453,7 @@ impl App {
         }
         if let Some((k, i, dup)) = item_act {
             show(self, k);
-            if let Some(dm) = self.model.designs.free.get_mut(k) {
+            if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k) {
                 self.sel_item = item_edit(dm, i, dup);
                 self.bump();
             }
@@ -2289,12 +2464,12 @@ impl App {
         let cur_now = match self.cur { Some(PageRef(k)) => Some(k), None => None };
         match op {
             LayerOp::Add => {
-                if let Some(dm) = cur_k.and_then(|k| self.model.designs.free.get_mut(k)) { self.active_layer = add_layer(dm); }
+                if let Some(dm) = cur_k.and_then(|k| bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k)) { self.active_layer = add_layer(dm); }
                 // la page se deplie pour montrer le nouveau calque
                 if let Some(k) = cur_k { self.tree_pages.insert(k, true); }
             }
             LayerOp::PageRename(k, name) => {
-                if let Some(p) = self.model.designs.free.get_mut(k) { p.name = name; }
+                if let Some(p) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k) { p.name = name; }
                 self.edit_gen += 1;
             }
             LayerOp::PageDelete(k) => {
@@ -2309,7 +2484,7 @@ impl App {
                 self.edit_gen += 1;
             }
             LayerOp::PageMove { from, to } => {
-                bdauthor_core::editor::move_page(&mut self.model, from, to);
+                bdauthor_core::editor::with_page_set(&mut self.model.designs, popup, |d| bdauthor_core::editor::move_page_in(d, from, to));
                 let map = |c: usize| if c == from { to } else if from < to && c > from && c <= to { c - 1 } else if to < from && c >= to && c < from { c + 1 } else { c };
                 if let Some(ck) = cur_now { self.cur = Some(PageRef(map(ck))); }
                 self.tree_pages = self.tree_pages.iter().map(|(&p, &o)| (map(p), o)).collect();
@@ -2319,10 +2494,10 @@ impl App {
             LayerOp::Transfer { what, to, copy } => {
                 let p = what.page();
                 let done = match what {
-                    DragRow::Item(_, i) => bdauthor_core::editor::transfer_item(&mut self.model.designs, p, i, to, copy).is_some(),
+                    DragRow::Item(_, i) => bdauthor_core::editor::with_page_set(&mut self.model.designs, popup, |d| bdauthor_core::editor::transfer_item(d, p, i, to, copy)).is_some(),
                     DragRow::Layer(_, pos) => {
-                        let lid = self.model.designs.free.get(p).and_then(|d| d.layers.get(pos)).map(|l| l.id);
-                        lid.and_then(|l| bdauthor_core::editor::transfer_layer(&mut self.model.designs, p, l, to, copy)).is_some()
+                        let lid = bdauthor_core::editor::page_set(&self.model.designs, popup).get(p).and_then(|d| d.layers.get(pos)).map(|l| l.id);
+                        lid.and_then(|l| bdauthor_core::editor::with_page_set(&mut self.model.designs, popup, |d| bdauthor_core::editor::transfer_layer(d, p, l, to, copy))).is_some()
                     }
                     DragRow::Page(_) => false,
                 };
@@ -2332,16 +2507,16 @@ impl App {
                 self.notice = trf!("{} to page “{}”.", if copy { tr("Copied") } else { tr("Moved") }, names.get(to).cloned().unwrap_or_default());
             }
             LayerOp::Remove(k, id, keep) => {
-                if let Some(dm) = self.model.designs.free.get_mut(k) {
+                if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k) {
                     remove_layer(dm, id, keep);
                     if cur_now == Some(k) { self.sel_item = None; }
                 }
             }
-            LayerOp::Hidden(k, id) => if let Some(l) = self.model.designs.free.get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.hidden = !l.hidden; },
-            LayerOp::Locked(k, id) => if let Some(l) = self.model.designs.free.get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.locked = !l.locked; },
-            LayerOp::Rename(k, id, name) => if let Some(l) = self.model.designs.free.get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.name = name; },
+            LayerOp::Hidden(k, id) => if let Some(l) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.hidden = !l.hidden; },
+            LayerOp::Locked(k, id) => if let Some(l) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.locked = !l.locked; },
+            LayerOp::Rename(k, id, name) => if let Some(l) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.name = name; },
             LayerOp::MoveItem { p, from, before, layer } => {
-                if let Some(dm) = self.model.designs.free.get_mut(p) {
+                if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(p) {
                     let k = move_item(dm, from, before, layer);
                     if cur_now == Some(p) {
                         self.sel_item = Some(k);
@@ -2351,7 +2526,7 @@ impl App {
             }
             LayerOp::MoveLayer { p, from, to } => {
                 let sel = self.sel_item;
-                if let Some(dm) = self.model.designs.free.get_mut(p) {
+                if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, popup).get_mut(p) {
                     // l'element selectionne suit son calque : on le retrouve par son contenu
                     let selected = if cur_now == Some(p) { sel.and_then(|s| dm.items.get(s).cloned()) } else { None };
                     move_layer(dm, from, to);
@@ -2438,6 +2613,12 @@ impl App {
         for mut it in items {
             it.id = 0;
             it.nav = Default::default();
+            // vignette passant d'un menu a l'autre : dans le pop-up, elle montre la video en cours et `chapter` est un rang ;
+            // dans le menu principal, une video choisie et un identifiant de chapitre. Le lien de chapitre ne se transpose pas.
+            if let Kind::Slot { video, start, chapter, link, .. } = &mut it.kind {
+                if info.popup && video.is_some() { *video = None; *start = None; *chapter = None; *link = None; }
+                if !info.popup && video.is_none() { *chapter = None; }
+            }
             if !self.clip_cut { it.name = copy_name(d, &it); }
             it.x = (it.x + sdx).clamp(0, (1920 - it.w).max(0));
             it.y = (it.y + sdy).clamp(0, (1080 - it.h).max(0));

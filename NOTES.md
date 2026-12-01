@@ -14,8 +14,7 @@
   AC-3, ≤ 60 000 octets), attributs du clip (ceux du cœur AC-3, fréquence 48 kHz même pour un TrueHD 96 kHz) et descripteur HDMV
   à confirmer. Pas de test sur un vrai TrueHD de disque (fixture d'encodeur ffmpeg).
   À faire : graver un BD-RE avec une vraie piste TrueHD (5.1 et 7.1, 48 et 96 kHz) et la jouer sur le lecteur de salon ; ouvrir un
-  clip TrueHD de disque du commerce pour comparer le découpage des PES et les attributs du clip. `cargo build --release` du
-  22/11 n'a pas pu remplacer `bdauthor.exe` (application ouverte) : à refaire application fermée (tests Rust verts).
+  clip TrueHD de disque du commerce pour comparer le découpage des PES et les attributs du clip.
 - **E-AC-3 (Dolby Digital Plus)** en piste principale : non conforme sans cœur AC-3 indépendant, absent des sources courantes
   (streaming). Rester sur Dolby Digital 5.1 ou LPCM.
 - **Décodage par la carte graphique** (`-hwaccel`) pour la génération : selon le résultat de « Mesurer les performances » sur le
@@ -25,6 +24,37 @@
   `-strict:v strict` fait bien écrire les SEI buffering period par QSV, et que l'entrelacé passe. Puis graver un BD-RE.
 - **Sources PAL sur lecteur de salon** : vérifier sur BD-RE le 1080p25 en PsF, le 1080i50 et le 720p50 désentrelacé d'une
   source SD (couverts par les tests unitaires, jamais lus sur matériel).
+
+## Menu pop-up pendant la lecture (disque et éditeur faits ; simulateur et vérificateur à faire)
+
+- Décisions (01/12/2026) : **un seul modèle** pour tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de
+  `layout` : `pages`, `timeout_s`, `menu_return` = `accueil` | `origine`, `excluded_videos`), repris pour chaque vidéo à la
+  génération ; destination du bouton « Menu principal » au choix. Pas de graveur : validation dans VLC d'abord.
+- Disque : un clip IG par vidéo (`81000 + v`), `ui_model = 1`, **toutes les pages dans un seul ICS** (`menu::build_menu_pages`,
+  palette commune), déclaré dans un SubPath de type 3 de la playlist de la vidéo (comme `00000.mpls` du disque de référence) ;
+  le film n'est pas remultiplexé. Pas de pop-up pour « Tout lire » ni pour une vidéo d'une autre taille que le menu.
+- Sémantique dans les pages du pop-up : `Target::Main(q)` (et la sortie d'un réglage) = page q **du pop-up** ; vignette
+  (`Kind::Slot`) = vidéo en cours, `chapter` = **rang** du chapitre (1, 2…, absente si la vidéo en a moins ; sans `chapter` :
+  début de la vidéo), JSON `chapter` gardé sans `start_s` quand `video` est absent. Actions `NavAction::Close` (`fermer`) et
+  `MainMenu` (`menu_principal`), proposées seulement dans le pop-up (`NavAction::POPUP`).
+- Commandes : chapitre = `POPUP_OFF` + `LINK_MK n` (repère de la playlist en cours) ; page = `SET_BUTTON_PAGE` (dst 0 = bouton
+  par défaut de la page, src = 0x80000000 | page, format lu dans libbluray) ; audio = `MOVE r2` + `SET_STREAM` direct ;
+  autre vidéo = `JUMP_TITLE` (R_RETURN inchangé) ; menu principal = `JUMP_TITLE` accueil ou `JUMP_TITLE_REG r1`.
+- Pas de fond : le décor placé sous un bouton est posé dans ses images (`underlay`) ; le reste du décor devient des boutons
+  **inertes** (`MenuButton::inert` : jamais sélectionnés ni voisins), découpés hors des rectangles des boutons
+  (`decor_pieces` : bandes aux bords des boutons, morceaux rognés à leur contenu, 8 × 8 au moins) : aucun chevauchement.
+- `user_timeout_duration` de l'ICS = fermeture automatique. Tests : `tests/popup.rs` (modèle JSON, menu multipage, disque
+  complet ; `BDAUTHOR_TEST_OUT=dossier` garde le disque).
+- **Validé dans VLC** (01/12/2026) : ouverture par la touche pop-up, saut de chapitre, pages, fermeture, menu principal, délai.
+- Éditeur : sélecteur « Menu principal / Menu pop-up » en tête de l'arborescence (`App::popup_mode`, `set_popup_mode`) ;
+  `PageInfo::popup` et `editor::page_set` / `page_set_mut` / `with_page_set` (les fonctions qui renumérotent les destinations
+  servent aux deux menus, le pop-up présenté comme `free` le temps de l'appel ; pas de page d'accueil). Page de départ
+  `editor::starter_popup_page`. Aperçu posé sur une image de la vidéo `App::popup_preview` (`page_visual`), vignettes d'après ses
+  chapitres (`slot_plan`). Inspecteur : vignette = rang du chapitre, actions `NavAction::POPUP`, réglages du pop-up
+  (`popup_settings_ui`). Collage d'une vignette d'un menu à l'autre : vidéo / chapitre remis à zéro. Manuel : « Le menu pop-up ».
+- À faire : simulateur (touche P pendant une lecture simulée), vérificateur de cohérence (pages du pop-up inaccessibles,
+  chapitres absents), sélecteur d'image de fond de l'aperçu (instant) ; sur lecteur de salon quand un graveur sera disponible (`SET_BUTTON_PAGE`, `LINK_MK`,
+  longueur de la table STN qui ne couvre pas l'entrée IG, comme multiAVCHD).
 
 ## Liste des chapitres de la jaquette (`cover::ChapterTable`)
 

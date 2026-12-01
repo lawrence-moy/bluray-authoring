@@ -87,7 +87,7 @@ fn history_undo_redo() {
 #[test]
 fn remote_simulation() {
     use bdauthor_core::style::ButtonStyle;
-    let info = PageInfo { r: PageRef(0), page: 0, pages: 2 };
+    let info = PageInfo { r: PageRef(0), page: 0, pages: 2, popup: false };
     let mut d = page(4, "Videos");
     let mut t = Item::text("Page 2", 100, 600, 400, 80, 40);
     if let Kind::Text { link, .. } = &mut t.kind { *link = Some(Target::Main(1)); }
@@ -109,7 +109,7 @@ fn remote_simulation() {
     assert_eq!(sim_buttons(&info, &d, &st, 4)[0].action, SimAction::Go(Target::Main(1)));
     assert_eq!(sim_buttons(&info, &d, &st, 2).len(), 4);
     // « Suivant » absent de la derniere page
-    let last = PageInfo { r: PageRef(1), page: 1, pages: 2 };
+    let last = PageInfo { r: PageRef(1), page: 1, pages: 2, popup: false };
     assert!(!sim_buttons(&last, &d, &st, 4).iter().any(|x| x.action == SimAction::Next));
     // pages visees
     let pages = vec![info.clone(), last.clone()];
