@@ -467,7 +467,7 @@ impl ProjectModel {
 
     fn for_each_item(&mut self, f: &mut dyn FnMut(&mut crate::design::Item)) {
         let d = &mut self.designs;
-        for pg in d.free.iter_mut() {
+        for pg in d.free.iter_mut().chain(d.popup.iter_mut().chain(d.popup_custom.values_mut()).flat_map(|p| p.pages.iter_mut())) {
             for it in &mut pg.items { f(it); }
         }
     }

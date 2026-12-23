@@ -129,7 +129,7 @@ Le **menu pop-up** s'ouvre par-dessus la vidéo en cours avec la touche **POP UP
 > 📷 **Capture à faire — `img/menu-popup.png`** : sélecteur *Menu pop-up* actif, bandeau de chapitres posé sur une image de la vidéo, réglages du pop-up dans l'inspecteur.
 
 - En haut de **Pages et calques**, choisissez **Menu pop-up** (au lieu de **Menu principal**). La première fois, **Créer le menu pop-up** propose un bandeau translucide en bas de l'écran avec les 4 premiers chapitres et un bouton **Fermer**.
-- **Un seul modèle pour toutes les vidéos** : il est repris pour chacune à la génération du disque.
+- **Un modèle commun à toutes les vidéos** : il est repris pour chacune à la génération du disque. Une vidéo peut aussi avoir **son propre pop-up** (voir plus bas).
 - Pages, calques, éléments, glisser-déposer, alignement, copier-coller et annuler fonctionnent comme dans le menu principal.
 - **Pas de fond** : l'aperçu pose le menu sur une image de la vidéo choisie dans **Aperçu avec** (réglages de la page). Ce qui n'est pas couvert par un élément laisse voir la vidéo.
 
@@ -144,13 +144,23 @@ Le **menu pop-up** s'ouvre par-dessus la vidéo en cours avec la touche **POP UP
 | **Lire une vidéo** | lance une autre vidéo ; à sa fin, retour là où serait revenue la vidéo en cours |
 | **Langue audio / sous-titres** | effet immédiat sur la vidéo en cours |
 
+### Un pop-up différent pour une vidéo
+
+Sous le choix du menu, dans **Pages et calques** :
+
+- **Personnaliser pour une vidéo…** : choisissez la vidéo ; elle reçoit une **copie du modèle commun**, que vous modifiez librement (pages, décor, boutons, réglages). Les modifications faites ensuite dans le modèle commun ne la concernent plus.
+- **Modèle** : passe du modèle **Commun aux vidéos** à celui d'une vidéo personnalisée. L'aperçu se pose alors sur cette vidéo.
+- **Revenir au modèle commun** : supprime le pop-up propre à la vidéo (Ctrl+Z pour annuler).
+
+Le pop-up personnalisé suit sa vidéo quand vous la déplacez dans la liste, et disparaît avec elle. Une vidéo décochée dans le modèle commun peut avoir un pop-up personnalisé. Si vous supprimez toutes les pages d'un pop-up personnalisé, la vidéo n'a pas de menu pop-up.
+
 ### Réglages du pop-up
 
 Cliquez dans une zone vide de l'aperçu :
 
 - **Fermer tout seul si rien n'est pressé** au bout de *n* secondes ;
 - **Le bouton « Menu principal » mène à** : la page d'accueil, ou la page d'où la vidéo a été lancée ;
-- **Vidéos qui ont ce menu pop-up** : décochez une vidéo pour qu'elle n'en ait pas ;
+- **Vidéos qui ont ce menu pop-up** (modèle commun) : décochez une vidéo pour qu'elle n'en ait pas ; une vidéo personnalisée est grisée ;
 - **Animations des boutons** (sur la première page) : une cadence pour tout le pop-up.
 
 « Tout lire » n'a pas de menu pop-up, ni une vidéo d'une autre taille que le menu. La simulation de la télécommande ne parcourt pour l'instant que le menu principal.

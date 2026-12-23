@@ -121,10 +121,15 @@ fn ics_of(data: &[u8]) -> Ics {
 fn is_inert(b: &Button) -> bool { b.commands.len() == 1 && b.commands[0].insn == NOP_INSN && (b.upper, b.lower, b.left, b.right) == (b.button_id, b.button_id, b.button_id, b.button_id) }
 
 #[test]
-fn popup_menu_is_attached_to_the_video_playlists() {
+fn popup_menu_is_attached_to_the_video_playlists() { disc_test(false) }
+
+#[test]
+fn customized_popup_replaces_the_common_model_on_its_video() { disc_test(true) }
+
+fn disc_test(custom: bool) {
     common::fr();
     let Ok(tools) = Tools::locate() else { return };
-    let dir = std::env::temp_dir().join(format!("bdauthor_popup_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("bdauthor_popup_{}_{custom}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["a", "b"] {
@@ -132,7 +137,13 @@ fn popup_menu_is_attached_to_the_video_playlists() {
             "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
             .arg(dir.join(format!("{f}.mp4"))).status().unwrap().success());
     }
-    std::fs::write(dir.join("projet.json"), PROJECT).unwrap();
+    let project = if custom {
+        PROJECT.replacen("\"popup\": {", r##""popup_videos": [ {"video": 2, "timeout_s": 5, "pages": [ {"items": [
+            {"type":"vignette","thumbnail_h":120,"x":100,"y":880,"w":200,"h":160},
+            {"type":"navigation","action":"menu_principal","text":"Menu","x":800,"y":920,"w":300,"h":80,"style":{"glow":0,"zoom":0}} ] } ] } ],
+          "popup": {"##, 1)
+    } else { PROJECT.to_string() };
+    std::fs::write(dir.join("projet.json"), project).unwrap();
     let mut logs: Vec<String> = Vec::new();
     let info = {
         let (mut log, mut prog) = (|m: &str| logs.push(m.to_string()), |_f: f64| {});
@@ -147,8 +158,16 @@ fn popup_menu_is_attached_to_the_video_playlists() {
     assert_eq!(pl.subpaths.len(), 1, "{logs:?}");
     assert_eq!((pl.subpaths[0].subpath_type, pl.subpaths[0].items[0].clip.as_str()), (3, "81000"));
     let pl2 = Mpls::parse(&std::fs::read(bd.join("PLAYLIST/00001.mpls")).unwrap()).unwrap();
-    assert!(pl2.subpaths.is_empty());
-    assert!(!bd.join("STREAM/81001.m2ts").exists());
+    if custom {
+        assert_eq!((pl2.subpaths[0].subpath_type, pl2.subpaths[0].items[0].clip.as_str()), (3, "81001"));
+        let ics = ics_of(&std::fs::read(bd.join("STREAM/81001.m2ts")).unwrap());
+        assert_eq!((ics.user_timeout_duration, ics.pages.len(), ics.pages[0].bogs.len()), (5 * 90_000, 1, 2));
+        // « Menu » : retour a l'accueil (reglage propre a ce pop-up), pas a la page d'origine comme le modele commun
+        assert_eq!(ics.pages[0].bogs[1].buttons[0].commands[0].insn, bdauthor_core::mobj::JUMP_TITLE_INSN);
+    } else {
+        assert!(pl2.subpaths.is_empty());
+        assert!(!bd.join("STREAM/81001.m2ts").exists());
+    }
 
     let ics = ics_of(&std::fs::read(bd.join("STREAM/81000.m2ts")).unwrap());
     assert_eq!((ics.ui_model, ics.user_timeout_duration, ics.pages.len()), (1, 10 * 90_000, 2));
@@ -173,7 +192,7 @@ fn popup_menu_is_attached_to_the_video_playlists() {
     let p1 = btns(1);
     assert_eq!(ins(p1[0]), vec![(JUMP_TITLE_REG_INSN, 1, 0)]);
     assert_eq!(ins(p1[1]), vec![(SET_BUTTON_PAGE_INSN, 0, 0x8000_0000)]);
-    if let Ok(keep) = std::env::var("BDAUTHOR_TEST_OUT") {
+    if let Some(keep) = std::env::var("BDAUTHOR_TEST_OUT").ok().filter(|_| !custom) {
         let _ = std::fs::remove_dir_all(&keep);
         std::fs::rename(dir.join("out"), &keep).unwrap();
     }
@@ -183,7 +202,7 @@ fn popup_menu_is_attached_to_the_video_playlists() {
 #[test]
 fn popup_pages_are_edited_apart_from_the_main_menu() {
     use bdauthor_core::design::Target;
-    use bdauthor_core::editor::{list_popup_pages, move_page_in, page_set, starter_popup_page, with_page_set};
+    use bdauthor_core::editor::{list_menu_pages, move_page_in, MenuId, page_set, starter_popup_page, with_page_set};
     common::fr();
     let v = json::parse(PROJECT).unwrap();
     let mut d = Designs::from_value(v.get("layout").unwrap()).unwrap();
@@ -191,26 +210,80 @@ fn popup_pages_are_edited_apart_from_the_main_menu() {
     let main_before = d.free.clone();
     // pop-up : 3 pages, la page 3 (de depart) ; « Retour » de la page 2 vise la page 1 du pop-up
     d.popup.as_mut().unwrap().pages.push(starter_popup_page());
-    assert_eq!(page_set(&d, true).len(), 3);
+    assert_eq!(page_set(&d, MenuId::Popup).len(), 3);
     // la page de depart : vignettes de la video en cours (chapitres 1 a 4) et « Fermer »
-    let st = &page_set(&d, true)[2];
+    let st = &page_set(&d, MenuId::Popup)[2];
     let ranks: Vec<Option<u32>> = st.items.iter().filter_map(|it| match it.kind { Kind::Slot { video: None, chapter, .. } => Some(chapter), _ => None }).collect();
     assert_eq!(ranks, vec![Some(1), Some(2), Some(3), Some(4)]);
     assert!(st.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::Close, .. })));
     // deplacement de la page 1 du pop-up a la fin : la destination « page 1 » suit, le menu principal ne bouge pas
-    with_page_set(&mut d, true, |x| move_page_in(x, 0, 2));
-    let back = &page_set(&d, true)[0].items[1];
+    with_page_set(&mut d, MenuId::Popup, |x| move_page_in(x, 0, 2));
+    let back = &page_set(&d, MenuId::Popup)[0].items[1];
     assert!(matches!(back.kind, Kind::Nav { target: Some(Target::Main(2)), .. }), "{:?}", back.kind);
     assert_eq!((d.free.clone(), d.home), (main_before.clone(), Some(Target::Main(0))));
     // suppression d'une page du pop-up par sa fiche de page : destinations renumerotees dans le pop-up seulement
     let pages = {
         let mut m = bdauthor_core::model::ProjectModel::default();
         m.designs = d.clone();
-        list_popup_pages(&m)
+        list_menu_pages(&m, MenuId::Popup)
     };
-    assert!(pages.iter().all(|p| p.popup));
+    assert!(pages.iter().all(|p| p.menu == MenuId::Popup));
     pages[2].remove_design(&mut d);
-    assert_eq!(page_set(&d, true).len(), 2);
-    assert!(matches!(page_set(&d, true)[0].items[1].kind, Kind::Nav { target: None, .. }));
+    assert_eq!(page_set(&d, MenuId::Popup).len(), 2);
+    assert!(matches!(page_set(&d, MenuId::Popup)[0].items[1].kind, Kind::Nav { target: None, .. }));
     assert_eq!(d.free, main_before);
+}
+
+#[test]
+fn a_video_can_have_its_own_popup() {
+    use bdauthor_core::editor::{customize_popup, page_set, page_set_mut, MenuId};
+    common::fr();
+    let v = json::parse(PROJECT).unwrap();
+    let mut d = Designs::from_value(v.get("layout").unwrap()).unwrap();
+    // la video 2 est exclue du modele commun : elle n'a un pop-up qu'une fois personnalisee
+    assert!(d.popup_for(0).is_some() && d.popup_for(1).is_none());
+    customize_popup(&mut d, 1);
+    assert_eq!(page_set(&d, MenuId::PopupOf(1)), page_set(&d, MenuId::Popup));
+    assert!(d.popup_custom[&1].excluded.is_empty());
+    // la copie est independante, et personnaliser a nouveau ne l'ecrase pas
+    page_set_mut(&mut d, MenuId::PopupOf(1)).truncate(1);
+    d.popup_custom.get_mut(&1).unwrap().timeout_s = None;
+    customize_popup(&mut d, 1);
+    assert_eq!((page_set(&d, MenuId::Popup).len(), d.popup_for(1).unwrap().pages.len()), (2, 1));
+    assert_eq!(d.popups_in_use(2).iter().map(|x| x.0).collect::<Vec<_>>(), vec![None, Some(1)]);
+    // JSON
+    assert_eq!(Designs::from_value(&d.to_value()).unwrap(), d);
+    // le pop-up suit sa video : echange, puis retrait d'une video qui precede, puis de la video elle-meme
+    d.swap_videos(1, 2);
+    assert_eq!(d.popup_custom.keys().copied().collect::<Vec<_>>(), vec![2]);
+    d.remove_video(0);
+    assert_eq!(d.popup_custom.keys().copied().collect::<Vec<_>>(), vec![1]);
+    // personnalise sans page : pas de pop-up, meme si le modele commun couvre la video
+    page_set_mut(&mut d, MenuId::PopupOf(1)).clear();
+    d.popup.as_mut().unwrap().excluded.clear();
+    assert!(d.popup.as_ref().unwrap().covers(1) && d.popup_for(1).is_none());
+    d.remove_video(1);
+    assert!(d.popup_custom.is_empty());
+    // sans modele commun : page de depart
+    d.popup = None;
+    customize_popup(&mut d, 0);
+    assert_eq!(d.popup_for(0).unwrap().pages.len(), 1);
+}
+
+#[test]
+fn removing_a_language_clears_it_from_the_popups() {
+    use bdauthor_core::design::Target;
+    use bdauthor_core::editor::customize_popup;
+    let mut m = bdauthor_core::model::ProjectModel::default();
+    let id = m.add_language("Français", "fra");
+    m.designs.popup = Some(Default::default());
+    let mut page = bdauthor_core::editor::starter_popup_page();
+    let k = page.items.len() - 1;
+    if let Kind::Nav { action, target, .. } = &mut page.items[k].kind { *action = NavAction::Goto; *target = Some(Target::Audio(id, None)); }
+    m.designs.popup.as_mut().unwrap().pages.push(page);
+    customize_popup(&mut m.designs, 0);
+    m.remove_language(id);
+    for p in [m.designs.popup.as_ref().unwrap(), &m.designs.popup_custom[&0]] {
+        assert!(matches!(p.pages[0].items[k].kind, Kind::Nav { target: None, .. }));
+    }
 }

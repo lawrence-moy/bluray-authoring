@@ -1012,6 +1012,9 @@ pub struct Designs {
     pub home: Option<Target>,
     /// Menu pop-up affiche pendant la lecture des videos (touche POP UP MENU) ; `None` = pas de menu pop-up.
     pub popup: Option<Popup>,
+    /// Menus pop-up personnalises : video (0-based) -> son propre pop-up, a la place du modele commun `popup` (qu'elle y soit
+    /// exclue ou non). Un pop-up personnalise sans page : cette video n'a pas de menu pop-up.
+    pub popup_custom: std::collections::BTreeMap<usize, Popup>,
 }
 
 /// Ou mene le bouton « Menu principal » d'un menu pop-up.
@@ -1032,7 +1035,8 @@ impl PopupReturn {
     }
 }
 
-/// Menu pop-up : un seul modele pour tout le projet, repris pour chaque video concernee au moment de la generation.
+/// Menu pop-up : le modele commun du projet (`Designs::popup`), repris pour chaque video concernee au moment de la generation,
+/// ou celui d'une seule video (`Designs::popup_custom`, ou `excluded` ne sert pas).
 /// Dans ses pages, une destination `Target::Main(q)` (et la sortie d'un reglage) designe la page q **du pop-up** (le film continue) ;
 /// une vignette de chapitre (`Kind::Slot`) montre toujours la video en cours : `video` est ignore et `chapter` est le **rang**
 /// (1, 2, ...) du chapitre dans cette video (une video qui a moins de chapitres n'a pas cette vignette) ; `start` est ignore.
@@ -1078,7 +1082,23 @@ impl Popup {
 }
 
 impl Designs {
-    pub fn is_empty(&self) -> bool { self.free.is_empty() && self.style == ButtonStyle::default() && self.home.is_none() && self.popup.is_none() }
+    pub fn is_empty(&self) -> bool { self.free.is_empty() && self.style == ButtonStyle::default() && self.home.is_none() && self.popup.is_none() && self.popup_custom.is_empty() }
+
+    /// Menu pop-up de la video `v` : le sien s'il est personnalise, sinon le modele commun s'il la concerne.
+    pub fn popup_for(&self, v: usize) -> Option<&Popup> {
+        match self.popup_custom.get(&v) {
+            Some(p) => Some(p).filter(|p| !p.pages.is_empty()),
+            None => self.popup.as_ref().filter(|p| p.covers(v)),
+        }
+    }
+
+    /// Menus pop-up qui servent a au moins une des `n` videos : le modele commun (`None`), puis ceux propres a une video.
+    pub fn popups_in_use(&self, n: usize) -> Vec<(Option<usize>, &Popup)> {
+        let common = self.popup.as_ref().filter(|p| (0..n).any(|v| !self.popup_custom.contains_key(&v) && p.covers(v)));
+        common.map(|p| (None, p)).into_iter()
+            .chain(self.popup_custom.iter().filter(|(v, p)| **v < n && !p.pages.is_empty()).map(|(v, p)| (Some(*v), p)))
+            .collect()
+    }
 
     /// Pages du menu.
     pub fn pages(&self) -> &[PageDesign] { &self.free }
@@ -1120,7 +1140,8 @@ impl Designs {
         if let Some(p) = &mut self.popup {
             for v in &mut p.excluded { *v = if *v == a { b } else if *v == b { a } else { *v }; }
         }
-        for d in self.free.iter_mut().chain(self.popup.iter_mut().flat_map(|p| p.pages.iter_mut())) {
+        self.popup_custom = std::mem::take(&mut self.popup_custom).into_iter().map(|(v, p)| (if v == a { b } else if v == b { a } else { v }, p)).collect();
+        for d in self.free.iter_mut().chain(self.popup.iter_mut().chain(self.popup_custom.values_mut()).flat_map(|p| p.pages.iter_mut())) {
             for it in &mut d.items {
                 if let Kind::Slot { video: Some(v), .. } | Kind::Image { frame: Some(VideoFrame { video: Some(v), .. }), .. } = &mut it.kind { *v = if *v == a { b } else if *v == b { a } else { *v }; }
                 if let Some(Some(t)) = it.targets_mut() { t.swap_videos(a, b); }
@@ -1158,7 +1179,8 @@ impl Designs {
             p.excluded.retain(|v| *v != i);
             for v in &mut p.excluded { if *v > i { *v -= 1; } }
         }
-        for d in self.free.iter_mut().chain(self.popup.iter_mut().flat_map(|p| p.pages.iter_mut())) {
+        self.popup_custom = std::mem::take(&mut self.popup_custom).into_iter().filter(|(v, _)| *v != i).map(|(v, p)| (if v > i { v - 1 } else { v }, p)).collect();
+        for d in self.free.iter_mut().chain(self.popup.iter_mut().chain(self.popup_custom.values_mut()).flat_map(|p| p.pages.iter_mut())) {
             for it in &mut d.items {
                 let video = match &mut it.kind {
                     Kind::Slot { video, .. } => Some(video),
@@ -1184,6 +1206,13 @@ impl Designs {
         if self.style != ButtonStyle::default() { o.push(("button_style".into(), self.style.to_value())); }
         if let Some(h) = self.home { o.push(("home".into(), h.to_value())); }
         if let Some(p) = &self.popup { o.push(("popup".into(), p.to_value())); }
+        if !self.popup_custom.is_empty() {
+            o.push(("popup_videos".into(), Value::Arr(self.popup_custom.iter().map(|(v, p)| {
+                let mut e = vec![("video".to_string(), Value::Num((v + 1) as f64))];
+                if let Value::Obj(x) = p.to_value() { e.extend(x); }
+                Value::Obj(e)
+            }).collect())));
+        }
         Value::Obj(o)
     }
 
@@ -1197,6 +1226,11 @@ impl Designs {
         if let Some(h) = v.get("home") { d.home = Some(Target::from_value(h).ok_or(tr("invalid home page"))?); }
         if let Some(st) = v.get("button_style") { d.style = ButtonStyle::from_value(st).map_err(|e| trf!("button style: {}", e))?; }
         if let Some(p) = v.get("popup") { d.popup = Some(Popup::from_value(p)?); }
+        for e in v.get("popup_videos").and_then(Value::as_array).into_iter().flatten() {
+            let video = e.get("video").and_then(Value::as_f64).filter(|x| *x >= 1.0).ok_or(tr("customized pop-up menu: missing or invalid video number"))?.round() as usize;
+            let p = Popup::from_value(e).map_err(|m| trf!("pop-up menu of video {}: {}", video, m))?;
+            d.popup_custom.insert(video - 1, p);
+        }
         Ok(d)
     }
 }

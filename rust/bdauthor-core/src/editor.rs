@@ -1,7 +1,7 @@
 //! Logique de l'editeur de mise en page, independante de l'interface : liste des pages, selection a la souris,
 //! deplacement et redimensionnement avec aimantation, reprise d'un decor sur d'autres pages.
 use crate::trf;
-use crate::design::{Designs, Item, Kind, Layer, NavAction, PageDesign, Target, PLANE};
+use crate::design::{Designs, Item, Kind, Layer, NavAction, PageDesign, Popup, Target, PLANE};
 use crate::model::ProjectModel;
 use std::collections::HashMap;
 
@@ -9,42 +9,80 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PageRef(pub usize);
 
+/// Menu edite : le menu principal, le modele commun du menu pop-up, ou le pop-up personnalise d'une video (0-based).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MenuId {
+    #[default]
+    Main,
+    Popup,
+    PopupOf(usize),
+}
+
+impl MenuId {
+    pub fn is_popup(self) -> bool { self != MenuId::Main }
+    /// Le pop-up personnalise existe-t-il encore ? (toujours vrai pour les deux autres)
+    pub fn exists(self, d: &Designs) -> bool { match self { MenuId::PopupOf(v) => d.popup_custom.contains_key(&v), _ => true } }
+}
+
+/// Reglages et pages du pop-up `menu`, s'il existe.
+pub fn popup_mut(d: &mut Designs, menu: MenuId) -> Option<&mut Popup> {
+    match menu { MenuId::Main => None, MenuId::Popup => d.popup.as_mut(), MenuId::PopupOf(v) => d.popup_custom.get_mut(&v) }
+}
+
+/// Donne a la video `v` son propre menu pop-up : copie du modele commun, ou page de depart s'il n'y en a pas. Sans effet s'il
+/// existe deja. Les deux menus sont ensuite independants.
+pub fn customize_popup(d: &mut Designs, v: usize) {
+    if d.popup_custom.contains_key(&v) { return; }
+    let mut p = d.popup.clone().unwrap_or_default();
+    p.excluded.clear();
+    if p.pages.is_empty() { p.pages.push(starter_popup_page()); }
+    d.popup_custom.insert(v, p);
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageInfo {
     pub r: PageRef,
     /// rang de la page (0-based) et nombre de pages du menu (ou du menu pop-up)
     pub page: usize,
     pub pages: usize,
-    /// page du menu pop-up (`Designs::popup`) plutot que du menu principal
-    pub popup: bool,
+    /// menu dont c'est une page
+    pub menu: MenuId,
 }
 
-/// Pages du menu principal (`popup` faux) ou du menu pop-up.
-pub fn page_set(d: &Designs, popup: bool) -> &[PageDesign] {
-    if popup { d.popup.as_ref().map_or(&[], |p| p.pages.as_slice()) } else { &d.free }
+/// Pages d'un menu.
+pub fn page_set(d: &Designs, menu: MenuId) -> &[PageDesign] {
+    match menu {
+        MenuId::Main => &d.free,
+        MenuId::Popup => d.popup.as_ref().map_or(&[], |p| p.pages.as_slice()),
+        MenuId::PopupOf(v) => d.popup_custom.get(&v).map_or(&[], |p| p.pages.as_slice()),
+    }
 }
 
-/// Pages du menu principal ou du menu pop-up, a modifier (le menu pop-up est cree au besoin).
-pub fn page_set_mut(d: &mut Designs, popup: bool) -> &mut Vec<PageDesign> {
-    if popup { &mut d.popup.get_or_insert_with(Default::default).pages } else { &mut d.free }
+/// Pages d'un menu, a modifier (un menu pop-up est cree au besoin).
+pub fn page_set_mut(d: &mut Designs, menu: MenuId) -> &mut Vec<PageDesign> {
+    match menu {
+        MenuId::Main => &mut d.free,
+        MenuId::Popup => &mut d.popup.get_or_insert_with(Default::default).pages,
+        MenuId::PopupOf(v) => &mut d.popup_custom.entry(v).or_default().pages,
+    }
 }
 
 /// Applique `f` aux pages du menu principal, ou a celles du menu pop-up presentees comme des pages de menu (`free`) : les
 /// fonctions qui renumerotent les destinations (suppression, deplacement, transfert) servent ainsi aux deux. Dans le pop-up,
 /// une destination de page vise une page du pop-up ; la page d'accueil n'est pas concernee.
-pub fn with_page_set<R>(d: &mut Designs, popup: bool, f: impl FnOnce(&mut Designs) -> R) -> R {
-    if !popup { return f(d); }
-    let mut tmp = Designs { free: std::mem::take(page_set_mut(d, true)), style: d.style.clone(), ..Default::default() };
+pub fn with_page_set<R>(d: &mut Designs, menu: MenuId, f: impl FnOnce(&mut Designs) -> R) -> R {
+    if !menu.is_popup() { return f(d); }
+    let mut tmp = Designs { free: std::mem::take(page_set_mut(d, menu)), style: d.style.clone(), ..Default::default() };
     let r = f(&mut tmp);
-    *page_set_mut(d, true) = tmp.free;
+    *page_set_mut(d, menu) = tmp.free;
     r
 }
 
 impl PageInfo {
-    pub fn design<'a>(&self, d: &'a Designs) -> Option<&'a PageDesign> { page_set(d, self.popup).get(self.page) }
+    pub fn design<'a>(&self, d: &'a Designs) -> Option<&'a PageDesign> { page_set(d, self.menu).get(self.page) }
     pub fn design_mut<'a>(&self, d: &'a mut Designs) -> Option<&'a mut PageDesign> {
-        if self.popup && d.popup.is_none() { return None; }
-        page_set_mut(d, self.popup).get_mut(self.page)
+        if self.menu.is_popup() && popup_mut(d, self.menu).is_none() { return None; }
+        page_set_mut(d, self.menu).get_mut(self.page)
     }
     pub fn set_design(&self, d: &mut Designs, design: PageDesign) {
         if let Some(x) = self.design_mut(d) { *x = design; }
@@ -52,11 +90,11 @@ impl PageInfo {
     /// Supprime la page (les destinations qui y menaient perdent leur cible, les suivantes sont renumerotees).
     pub fn remove_design(&self, d: &mut Designs) {
         let page = self.page;
-        with_page_set(d, self.popup, |d| if page < d.free.len() { d.free.remove(page); d.page_removed(page); });
+        with_page_set(d, self.menu, |d| if page < d.free.len() { d.free.remove(page); d.page_removed(page); });
     }
     /// Texte du selecteur de pages.
     pub fn label(&self, m: &ProjectModel) -> String {
-        let name = page_set(&m.designs, self.popup).get(self.page).map(|d| d.name.clone()).unwrap_or_default();
+        let name = page_set(&m.designs, self.menu).get(self.page).map(|d| d.name.clone()).unwrap_or_default();
         if name.is_empty() { format!("Page {}", self.page + 1) } else { format!("{}. {name}", self.page + 1) }
     }
 }
@@ -70,13 +108,13 @@ pub fn video_title(m: &ProjectModel, i: usize) -> String {
 /// Pages du menu, dans l'ordre.
 pub fn list_pages(m: &ProjectModel) -> Vec<PageInfo> {
     let np = m.designs.free.len();
-    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, popup: false }).collect()
+    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, menu: MenuId::Main }).collect()
 }
 
-/// Pages du menu pop-up, dans l'ordre.
-pub fn list_popup_pages(m: &ProjectModel) -> Vec<PageInfo> {
-    let np = page_set(&m.designs, true).len();
-    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, popup: true }).collect()
+/// Pages du menu `menu`, dans l'ordre.
+pub fn list_menu_pages(m: &ProjectModel, menu: MenuId) -> Vec<PageInfo> {
+    let np = page_set(&m.designs, menu).len();
+    (0..np).map(|k| PageInfo { r: PageRef(k), page: k, pages: np, menu }).collect()
 }
 
 // ------------------------------------------------------------------ souris
@@ -522,7 +560,7 @@ pub fn copy_decor(src: &PageDesign, target: PageDesign) -> PageDesign {
 
 /// Ajoute une page vierge a la fin du menu et retourne son indice (les autres pages ne changent pas).
 pub fn add_free_page(m: &mut ProjectModel) -> usize {
-    add_page_in(m, false)
+    add_page_in(m, MenuId::Main)
 }
 
 /// Page de depart du menu pop-up : bandeau translucide en bas de l'ecran, titre « Chapitres », vignettes des chapitres 1 a 4 de
@@ -543,9 +581,9 @@ pub fn starter_popup_page() -> PageDesign {
     PageDesign { name: crate::i18n::tr("Chapters").into(), items, ..Default::default() }
 }
 
-/// Ajoute une page vierge a la fin du menu principal ou du menu pop-up ; retourne son rang.
-pub fn add_page_in(m: &mut ProjectModel, popup: bool) -> usize {
-    let pages = page_set_mut(&mut m.designs, popup);
+/// Ajoute une page vierge a la fin du menu `menu` ; retourne son rang.
+pub fn add_page_in(m: &mut ProjectModel, menu: MenuId) -> usize {
+    let pages = page_set_mut(&mut m.designs, menu);
     let k = pages.len();
     let mut d = PageDesign::blank_free(k);
     d.name = format!("Page {}", k + 1);

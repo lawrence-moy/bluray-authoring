@@ -24,14 +24,14 @@ impl App {
         match place {
             Place::Page(k) => {
                 self.mode = Mode::MiseEnPage;
-                self.set_popup_mode(false);
+                self.set_menu(bdauthor_core::editor::MenuId::Main);
                 self.cur = Some(PageRef(k));
                 self.sel_item = None;
                 self.extra_sel.clear();
             }
             Place::Item(k, i) => {
                 self.mode = Mode::MiseEnPage;
-                self.set_popup_mode(false);
+                self.set_menu(bdauthor_core::editor::MenuId::Main);
                 self.cur = Some(PageRef(k));
                 self.sel_item = Some(i);
                 self.extra_sel.clear();

@@ -27,9 +27,14 @@
 
 ## Menu pop-up pendant la lecture (disque et éditeur faits ; simulateur et vérificateur à faire)
 
-- Décisions (01/12/2026) : **un seul modèle** pour tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de
+- Décisions (01/12/2026) : **un modèle commun** à tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de
   `layout` : `pages`, `timeout_s`, `menu_return` = `accueil` | `origine`, `excluded_videos`), repris pour chaque vidéo à la
   génération ; destination du bouton « Menu principal » au choix. Pas de graveur : validation dans VLC d'abord.
+- **Pop-up personnalisé par vidéo** (23/12/2026) : `Designs::popup_custom` (vidéo → `Popup`, JSON `layout.popup_videos` : liste de
+  `{video, pages, timeout_s, menu_return}`), copie indépendante du modèle commun (`editor::customize_popup`) ; il remplace le modèle
+  commun, même si la vidéo y est exclue ; sans page = pas de pop-up. À la génération : `Designs::popup_for(v)` et `popups_in_use(n)`.
+  Les erreurs du pop-up (`project::popup_errors`) sont signalées avant l'encodage. Dans l'éditeur, `editor::MenuId` (`Main`, `Popup`,
+  `PopupOf(v)`) désigne le menu édité (`App::menu`, `PageInfo::menu`) ; choix dans `popup_model_ui`.
 - Disque : un clip IG par vidéo (`81000 + v`), `ui_model = 1`, **toutes les pages dans un seul ICS** (`menu::build_menu_pages`,
   palette commune), déclaré dans un SubPath de type 3 de la playlist de la vidéo (comme `00000.mpls` du disque de référence) ;
   le film n'est pas remultiplexé. Pas de pop-up pour « Tout lire » ni pour une vidéo d'une autre taille que le menu.
@@ -46,8 +51,8 @@
 - `user_timeout_duration` de l'ICS = fermeture automatique. Tests : `tests/popup.rs` (modèle JSON, menu multipage, disque
   complet ; `BDAUTHOR_TEST_OUT=dossier` garde le disque).
 - **Validé dans VLC** (01/12/2026) : ouverture par la touche pop-up, saut de chapitre, pages, fermeture, menu principal, délai.
-- Éditeur : sélecteur « Menu principal / Menu pop-up » en tête de l'arborescence (`App::popup_mode`, `set_popup_mode`) ;
-  `PageInfo::popup` et `editor::page_set` / `page_set_mut` / `with_page_set` (les fonctions qui renumérotent les destinations
+- Éditeur : sélecteur « Menu principal / Menu pop-up » en tête de l'arborescence (`App::menu`, `set_menu`) ;
+  `PageInfo::menu` et `editor::page_set` / `page_set_mut` / `with_page_set` (les fonctions qui renumérotent les destinations
   servent aux deux menus, le pop-up présenté comme `free` le temps de l'appel ; pas de page d'accueil). Page de départ
   `editor::starter_popup_page`. Aperçu posé sur une image de la vidéo `App::popup_preview` (`page_visual`), vignettes d'après ses
   chapitres (`slot_plan`). Inspecteur : vignette = rang du chapitre, actions `NavAction::POPUP`, réglages du pop-up

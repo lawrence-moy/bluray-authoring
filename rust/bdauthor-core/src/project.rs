@@ -158,6 +158,32 @@ fn snap_mark(sc: &ClipScan, t: f64) -> u32 {
 
 struct SlotSpec { label: String, source: PathBuf, at: Option<f64>, duration: f64, commands: Vec<Command>, go: u32 }
 
+/// Erreurs des menus pop-up utilises : nombre de pages et destinations (une page visee est une page du meme pop-up).
+fn popup_errors(ds: &Designs, n: usize) -> Vec<String> {
+    let mut errs = Vec::new();
+    for (video, p) in ds.popups_in_use(n) {
+        let npp = p.pages.len();
+        if npp > 255 { errs.push(tr("pop-up menu: 255 pages at most").to_string()); }
+        for (k, d) in p.pages.iter().enumerate() {
+            let mut msgs: Vec<String> = d.check_targets(&|t| match t {
+                Target::Main(q) => q < npp,
+                Target::Video(v) => v < n,
+                Target::Stay(e) | Target::Audio(_, e) => e.map_or(true, |q| q < npp),
+            }).into_iter().map(|pr| pr.msg.to_string()).collect();
+            if d.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::Goto, target: None, .. })) {
+                msgs.push(tr("a “Go to…” button has no destination").to_string());
+            }
+            for m in msgs {
+                errs.push(match video {
+                    None => trf!("pop-up page {}: {}", k + 1, m),
+                    Some(v) => trf!("pop-up of video {}, page {}: {}", v + 1, k + 1, m),
+                });
+            }
+        }
+    }
+    errs
+}
+
 /// Arrete la construction sur des erreurs de mise en page : chaque erreur est ecrite dans le journal, puis l'ensemble est renvoye.
 fn layout_failure<T>(errs: &[String], log: &mut dyn FnMut(&str)) -> Result<T> {
     for e in errs { log(&trf!("LAYOUT ERROR: {}", e)); }
@@ -987,6 +1013,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
                 errs.push(trf!("page {}: {}", k + 1, pr.msg));
             }
         }
+        errs.extend(popup_errors(&ds, n));
         if !errs.is_empty() {
             return layout_failure(&errs, &mut *env.log);
         }
@@ -1258,14 +1285,13 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         (env.log)(&trf!("no menu page: {} starter page(s) generated", designs.free.len()));
     }
     let pages: Vec<PageDesign> = designs.free.clone();
-    // menu pop-up : modele commun, repris pour chaque video (voir plus bas)
-    let popup = designs.popup.clone().filter(|p| !p.pages.is_empty());
-    let popup_pages: &[PageDesign] = popup.as_ref().map_or(&[], |p| p.pages.as_slice());
+    // menus pop-up : modele commun repris pour chaque video, ou pop-up propre a une video (voir plus bas ; verifies avant l'encodage)
+    let popup_pages: Vec<&PageDesign> = designs.popups_in_use(n).into_iter().flat_map(|(_, p)| p.pages.iter()).collect();
     // sons des menus : un identifiant par fichier distinct, dans l'ordre de rencontre (style du projet puis elements)
     let sound_ids: BTreeMap<String, u8> = {
         let mut order: Vec<String> = Vec::new();
         let mut add = |f: &str| if !f.is_empty() && !order.iter().any(|x| x == f) { order.push(f.to_string()); };
-        for d in pages.iter().chain(popup_pages) {
+        for d in pages.iter().chain(popup_pages.iter().copied()) {
             for it in d.items.iter().filter(|it| it.is_button()) {
                 let (a, b) = it.look.sounds(&designs.style);
                 add(a);
@@ -1287,16 +1313,6 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             }
             for pr in d.check_targets(&|t| match t { Target::Main(q) => q < np, Target::Video(v) => v < n, Target::Stay(e) | Target::Audio(_, e) => e.map_or(true, |q| q < np) }) {
                 errs.push(trf!("page {}: {}", k + 1, pr.msg));
-            }
-        }
-        // pages du pop-up : destinations (une page visee est une page du pop-up)
-        let npp = popup_pages.len();
-        for (k, d) in popup_pages.iter().enumerate() {
-            for pr in d.check_targets(&|t| match t { Target::Main(q) => q < npp, Target::Video(v) => v < n, Target::Stay(e) | Target::Audio(_, e) => e.map_or(true, |q| q < npp) }) {
-                errs.push(trf!("pop-up page {}: {}", k + 1, pr.msg));
-            }
-            if d.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::Goto, target: None, .. })) {
-                errs.push(trf!("pop-up page {}: a “Go to…” button has no destination", k + 1));
             }
         }
         if !errs.is_empty() {
@@ -1338,7 +1354,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             pfm.insert(v, t_next);
         }
     }
-    let uses_play_all = pages.iter().chain(popup_pages).any(|d| d.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::PlayAll, .. })));
+    let uses_play_all = pages.iter().chain(popup_pages.iter().copied()).any(|d| d.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::PlayAll, .. })));
     let play_all_title = if uses_play_all { t_next += 1; Some(t_next) } else { None };
     let total_titles = t_next;
     let home_idx = match designs.home {
@@ -1428,7 +1444,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     };
     let mut frame_files: BTreeMap<(usize, i64, [i64; 4]), PathBuf> = BTreeMap::new();
     let mut frame_sizes: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
-    for it in pages.iter().chain(popup_pages).flat_map(|d| d.items.iter()) {
+    for it in pages.iter().chain(popup_pages.iter().copied()).flat_map(|d| d.items.iter()) {
         let Kind::Image { frame: Some(fr), .. } = &it.kind else { continue };
         let Some(key) = frame_key(fr) else { continue };
         let v = key.0;
@@ -1598,131 +1614,129 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     // 5 bis. menu pop-up de chaque video : un clip IG (ui_model 1, toutes les pages du pop-up dans un seul ICS) declare dans un
     //    SubPath de la playlist de la video, comme le disque de reference. Le film continue sous le menu.
     let mut popup_clips: BTreeMap<usize, (u32, u64)> = BTreeMap::new();
-    if let Some(pp) = &popup {
+    let popup_off = Command::new(crate::mobj::POPUP_OFF_INSN, 0, 0);
+    for v in 0..n {
+        let Some(pp) = designs.popup_for(v) else { continue };
         let npp = pp.pages.len();
-        if npp > 255 { return bad(tr("pop-up menu: 255 pages at most")); }
         let menu_cmd = match pp.menu_return {
             crate::design::PopupReturn::Home => Command::new(JUMP_TITLE_INSN, page_title(home_idx), 0),
             crate::design::PopupReturn::Origin => Command::new(JUMP_TITLE_REG_INSN, R_RETURN, 0),
         };
-        let popup_off = Command::new(crate::mobj::POPUP_OFF_INSN, 0, 0);
         let page_cmd = |q: usize| crate::mobj::set_button_page(q.min(npp - 1) as u8, None);
-        for v in (0..n).filter(|&v| pp.covers(v)) {
-            let sc = &scans[v];
-            if (sc.width, sc.height) != menu_size {
-                (env.log)(&trf!("warning: video {} is {}x{}, the menus are {}x{}: no pop-up menu for this video", v + 1, sc.width, sc.height, menu_size.0, menu_size.1));
-                continue;
-            }
-            let what_v = trf!("pop-up menu of video {}", v + 1);
-            // pistes audio de la video, par langue (bouton « langue audio » : effet immediat)
-            let audio_ids: Vec<u32> = audio_plan.as_ref().and_then(|pl| pl.videos.get(v)).map(|va| va.ids.clone()).unwrap_or_default();
-            let mut all_buttons: Vec<Vec<MenuButton>> = Vec::new();
-            let mut all_pix: Vec<u64> = Vec::new();
-            for (k, model) in pp.pages.iter().enumerate() {
-                // le modele repris pour cette video : vignettes de chapitre -> chapitre de ce rang (absente au-dela)
-                let mut d = model.clone();
-                let mut slot_marks: BTreeMap<u32, u32> = BTreeMap::new();
-                for i in 0..d.items.len() { d.ensure_id(i); }
-                let chapters = &video_chapters[v];
-                d.items.retain_mut(|it| {
-                    let id = it.id;
-                    let Kind::Slot { video, start, chapter, label, .. } = &mut it.kind else { return true };
-                    let (t, name, mark) = match *chapter {
-                        None => (None, vtitle(&vids[v]), 0),
-                        Some(r) => match chapters.get((r as usize).wrapping_sub(1)) {
-                            Some(c) => (Some(c.t_rel), c.name.clone(), marks[v].iter().position(|&m| m == c.mark45).unwrap_or(0) as u32),
-                            None => return false,
-                        },
-                    };
-                    *video = Some(v);
-                    *start = t;
-                    *chapter = None;
-                    if label.is_empty() { *label = name; }
-                    slot_marks.insert(id, mark);
-                    true
-                });
-                let slot_spec = |it: &Item| -> Option<SlotSpec> {
-                    let Kind::Slot { video: Some(v), start, label, thumb_at, .. } = &it.kind else { return None };
-                    let vj = vids.get(*v)?;
-                    let mark = *slot_marks.get(&it.id)?;
-                    let at = thumb_at.or(*start).or_else(|| vj.get("thumbnail_s").and_then(Value::as_f64));
-                    Some(SlotSpec { label: label.clone(), source: p(&vfile(vj).ok()?), at, duration: durations[*v], commands: vec![popup_off, Command::new(crate::mobj::LINK_MK_INSN, mark, 0)], go: 0 })
-                };
-                let nop = || vec![Command::new(NOP_INSN, 0, 0)];
-                let target = |a: NavAction, t: Option<Target>| -> (u32, Vec<Command>) {
-                    let cmds = match a {
-                        NavAction::Prev => vec![page_cmd(k.saturating_sub(1))],
-                        NavAction::Next => vec![page_cmd(k + 1)],
-                        NavAction::PlayAll => vec![Command::new(JUMP_TITLE_INSN, play_all_title.unwrap_or(0), 0)],
-                        NavAction::Close => vec![popup_off],
-                        NavAction::MainMenu => vec![menu_cmd],
-                        NavAction::Goto => match t {
-                            None => nop(),
-                            Some(Target::Main(q)) => vec![page_cmd(q)],
-                            // autre video : la fin de celle-ci revient la ou revenait la video en cours (R_RETURN inchange)
-                            Some(Target::Video(w)) => vec![Command::new(JUMP_TITLE_INSN, w as u32 + 1, 0)],
-                            Some(Target::Stay(e)) => e.map_or_else(nop, |q| vec![page_cmd(q)]),
-                            Some(Target::Audio(id, e)) => {
-                                let mut c = Vec::new();
-                                if audio_plan.as_ref().is_some_and(|pl| pl.slots.contains(&id)) { c.push(Command::new(MOVE_RI_INSN, R_AUDIO, id)); }
-                                if let Some(track) = audio_ids.iter().position(|x| *x == id) { c.push(crate::mobj::set_audio_stream(track)); }
-                                match e { Some(q) => c.push(page_cmd(q)), None => if c.is_empty() { c = nop(); } }
-                                c
-                            }
-                        },
-                    };
-                    (0, cmds)
-                };
-                let benv = ButtonEnv {
-                    tools: env.tools, renderer: env.renderer, style: &designs.style, abs: &p, to_decor: &to_flat_decor, slot_spec: &slot_spec, s: sc_,
-                    plane: (menu_size.0, menu_size.1), langs: &lang_ids, sounds: &sound_ids,
-                };
-                let decor_r = scale_decor(&d, sc_);
-                let (mut buttons, mut pix, button_ids) = page_buttons(&benv, &d, &decor_r, k, npp, &target)?;
-                if buttons.is_empty() { return bad(trf!("{}, page {}: no button", what_v, k + 1)); }
-                // pas de fond sous le menu : le decor place sous un bouton est pose dans ses images, le reste devient des boutons
-                // inertes (jamais selectionnes)
-                for (b, id) in buttons.iter_mut().zip(&button_ids) {
-                    let Some(idx) = d.item_by_id(*id) else { continue };
-                    let rect = (b.x, b.y, b.width(), b.height());
-                    let below: Vec<Decor> = decor_r.iter().filter(|(r, dd)| *r < idx && dd.intersects(rect)).map(|(_, dd)| dd.shifted(-b.x, -b.y)).collect();
-                    if below.is_empty() { continue; }
-                    let layer = env.renderer.compose_layer((rect.2 as u32, rect.3 as u32), &below).map_err(Error::Format)?;
-                    underlay(b, &layer);
-                }
-                if !decor_r.is_empty() {
-                    let all: Vec<Decor> = decor_r.iter().map(|(_, dd)| dd.clone()).collect();
-                    let layer = env.renderer.compose_layer(menu_size, &all).map_err(Error::Format)?;
-                    let rects: Vec<(i32, i32, i32, i32)> = buttons.iter().map(|b| (b.x, b.y, b.width(), b.height())).collect();
-                    for (x, y, im) in decor_pieces(&layer, &rects) {
-                        pix.push(im.width as u64 * im.height as u64);
-                        let mut b = MenuButton::new("", 0, x, y, vec![Arc::new(im)]);
-                        b.inert = true;
-                        b.commands = nop();
-                        buttons.push(b);
-                    }
-                }
-                if !buttons.iter().any(|b| !b.inert) { return bad(trf!("{}, page {}: no button", what_v, k + 1)); }
-                all_pix.extend(pix);
-                all_buttons.push(buttons);
-            }
-            if let Some(m) = weight_note(&all_pix, &what_v) { (env.log)(&m); }
-            let pts = required_ics_pts(&all_pix, (menu_size.0 as u64, menu_size.1 as u64), 42956, 9000);
-            let refs: Vec<&[MenuButton]> = all_buttons.iter().map(Vec::as_slice).collect();
-            let anim_fps = pp.pages.first().map_or(0, |d| d.anim_fps);
-            let clip = crate::menu::build_menu_pages_clip(&refs, &MenuOptions {
-                ics_pts: pts, video_size: menu_size, ui_model: 1, rgb_colors: 63, frame_rate_code: FRAME_RATES.iter().find(|r| r.0 == sc.fps).map_or(1, |r| r.2),
-                anim_fps: if anim_fps == 0 { crate::design::DEFAULT_ANIM_FPS } else { anim_fps } as f64,
-            }, pp.timeout_s.map_or(0, |s| s * 90_000)).map_err(Error::Format)?;
-            if clip.m2ts.len() > 6 * 1024 * 1024 {
-                return bad(trf!("{} too heavy ({} MB): reduce the number of items", what_v, format!("{:.1}", clip.m2ts.len() as f64 / 1e6)));
-            }
-            let num = POPUP_CLIP_BASE + v as u32;
-            (env.log)(&trf!("{}: {} page(s), {} KB", what_v, npp, format!("{:.0}", clip.m2ts.len() as f64 / 1024.0)));
-            files.insert(format!("STREAM/{num:05}.m2ts"), clip.m2ts);
-            files.insert(format!("CLIPINF/{num:05}.clpi"), clip.clpi);
-            popup_clips.insert(v, (num, pts));
+        let sc = &scans[v];
+        if (sc.width, sc.height) != menu_size {
+            (env.log)(&trf!("warning: video {} is {}x{}, the menus are {}x{}: no pop-up menu for this video", v + 1, sc.width, sc.height, menu_size.0, menu_size.1));
+            continue;
         }
+        let what_v = trf!("pop-up menu of video {}", v + 1);
+        // pistes audio de la video, par langue (bouton « langue audio » : effet immediat)
+        let audio_ids: Vec<u32> = audio_plan.as_ref().and_then(|pl| pl.videos.get(v)).map(|va| va.ids.clone()).unwrap_or_default();
+        let mut all_buttons: Vec<Vec<MenuButton>> = Vec::new();
+        let mut all_pix: Vec<u64> = Vec::new();
+        for (k, model) in pp.pages.iter().enumerate() {
+            // le modele repris pour cette video : vignettes de chapitre -> chapitre de ce rang (absente au-dela)
+            let mut d = model.clone();
+            let mut slot_marks: BTreeMap<u32, u32> = BTreeMap::new();
+            for i in 0..d.items.len() { d.ensure_id(i); }
+            let chapters = &video_chapters[v];
+            d.items.retain_mut(|it| {
+                let id = it.id;
+                let Kind::Slot { video, start, chapter, label, .. } = &mut it.kind else { return true };
+                let (t, name, mark) = match *chapter {
+                    None => (None, vtitle(&vids[v]), 0),
+                    Some(r) => match chapters.get((r as usize).wrapping_sub(1)) {
+                        Some(c) => (Some(c.t_rel), c.name.clone(), marks[v].iter().position(|&m| m == c.mark45).unwrap_or(0) as u32),
+                        None => return false,
+                    },
+                };
+                *video = Some(v);
+                *start = t;
+                *chapter = None;
+                if label.is_empty() { *label = name; }
+                slot_marks.insert(id, mark);
+                true
+            });
+            let slot_spec = |it: &Item| -> Option<SlotSpec> {
+                let Kind::Slot { video: Some(v), start, label, thumb_at, .. } = &it.kind else { return None };
+                let vj = vids.get(*v)?;
+                let mark = *slot_marks.get(&it.id)?;
+                let at = thumb_at.or(*start).or_else(|| vj.get("thumbnail_s").and_then(Value::as_f64));
+                Some(SlotSpec { label: label.clone(), source: p(&vfile(vj).ok()?), at, duration: durations[*v], commands: vec![popup_off, Command::new(crate::mobj::LINK_MK_INSN, mark, 0)], go: 0 })
+            };
+            let nop = || vec![Command::new(NOP_INSN, 0, 0)];
+            let target = |a: NavAction, t: Option<Target>| -> (u32, Vec<Command>) {
+                let cmds = match a {
+                    NavAction::Prev => vec![page_cmd(k.saturating_sub(1))],
+                    NavAction::Next => vec![page_cmd(k + 1)],
+                    NavAction::PlayAll => vec![Command::new(JUMP_TITLE_INSN, play_all_title.unwrap_or(0), 0)],
+                    NavAction::Close => vec![popup_off],
+                    NavAction::MainMenu => vec![menu_cmd],
+                    NavAction::Goto => match t {
+                        None => nop(),
+                        Some(Target::Main(q)) => vec![page_cmd(q)],
+                        // autre video : la fin de celle-ci revient la ou revenait la video en cours (R_RETURN inchange)
+                        Some(Target::Video(w)) => vec![Command::new(JUMP_TITLE_INSN, w as u32 + 1, 0)],
+                        Some(Target::Stay(e)) => e.map_or_else(nop, |q| vec![page_cmd(q)]),
+                        Some(Target::Audio(id, e)) => {
+                            let mut c = Vec::new();
+                            if audio_plan.as_ref().is_some_and(|pl| pl.slots.contains(&id)) { c.push(Command::new(MOVE_RI_INSN, R_AUDIO, id)); }
+                            if let Some(track) = audio_ids.iter().position(|x| *x == id) { c.push(crate::mobj::set_audio_stream(track)); }
+                            match e { Some(q) => c.push(page_cmd(q)), None => if c.is_empty() { c = nop(); } }
+                            c
+                        }
+                    },
+                };
+                (0, cmds)
+            };
+            let benv = ButtonEnv {
+                tools: env.tools, renderer: env.renderer, style: &designs.style, abs: &p, to_decor: &to_flat_decor, slot_spec: &slot_spec, s: sc_,
+                plane: (menu_size.0, menu_size.1), langs: &lang_ids, sounds: &sound_ids,
+            };
+            let decor_r = scale_decor(&d, sc_);
+            let (mut buttons, mut pix, button_ids) = page_buttons(&benv, &d, &decor_r, k, npp, &target)?;
+            if buttons.is_empty() { return bad(trf!("{}, page {}: no button", what_v, k + 1)); }
+            // pas de fond sous le menu : le decor place sous un bouton est pose dans ses images, le reste devient des boutons
+            // inertes (jamais selectionnes)
+            for (b, id) in buttons.iter_mut().zip(&button_ids) {
+                let Some(idx) = d.item_by_id(*id) else { continue };
+                let rect = (b.x, b.y, b.width(), b.height());
+                let below: Vec<Decor> = decor_r.iter().filter(|(r, dd)| *r < idx && dd.intersects(rect)).map(|(_, dd)| dd.shifted(-b.x, -b.y)).collect();
+                if below.is_empty() { continue; }
+                let layer = env.renderer.compose_layer((rect.2 as u32, rect.3 as u32), &below).map_err(Error::Format)?;
+                underlay(b, &layer);
+            }
+            if !decor_r.is_empty() {
+                let all: Vec<Decor> = decor_r.iter().map(|(_, dd)| dd.clone()).collect();
+                let layer = env.renderer.compose_layer(menu_size, &all).map_err(Error::Format)?;
+                let rects: Vec<(i32, i32, i32, i32)> = buttons.iter().map(|b| (b.x, b.y, b.width(), b.height())).collect();
+                for (x, y, im) in decor_pieces(&layer, &rects) {
+                    pix.push(im.width as u64 * im.height as u64);
+                    let mut b = MenuButton::new("", 0, x, y, vec![Arc::new(im)]);
+                    b.inert = true;
+                    b.commands = nop();
+                    buttons.push(b);
+                }
+            }
+            if !buttons.iter().any(|b| !b.inert) { return bad(trf!("{}, page {}: no button", what_v, k + 1)); }
+            all_pix.extend(pix);
+            all_buttons.push(buttons);
+        }
+        if let Some(m) = weight_note(&all_pix, &what_v) { (env.log)(&m); }
+        let pts = required_ics_pts(&all_pix, (menu_size.0 as u64, menu_size.1 as u64), 42956, 9000);
+        let refs: Vec<&[MenuButton]> = all_buttons.iter().map(Vec::as_slice).collect();
+        let anim_fps = pp.pages.first().map_or(0, |d| d.anim_fps);
+        let clip = crate::menu::build_menu_pages_clip(&refs, &MenuOptions {
+            ics_pts: pts, video_size: menu_size, ui_model: 1, rgb_colors: 63, frame_rate_code: FRAME_RATES.iter().find(|r| r.0 == sc.fps).map_or(1, |r| r.2),
+            anim_fps: if anim_fps == 0 { crate::design::DEFAULT_ANIM_FPS } else { anim_fps } as f64,
+        }, pp.timeout_s.map_or(0, |s| s * 90_000)).map_err(Error::Format)?;
+        if clip.m2ts.len() > 6 * 1024 * 1024 {
+            return bad(trf!("{} too heavy ({} MB): reduce the number of items", what_v, format!("{:.1}", clip.m2ts.len() as f64 / 1e6)));
+        }
+        let num = POPUP_CLIP_BASE + v as u32;
+        (env.log)(&trf!("{}: {} page(s), {} KB", what_v, npp, format!("{:.0}", clip.m2ts.len() as f64 / 1024.0)));
+        files.insert(format!("STREAM/{num:05}.m2ts"), clip.m2ts);
+        files.insert(format!("CLIPINF/{num:05}.clpi"), clip.clpi);
+        popup_clips.insert(v, (num, pts));
     }
     let first_page = first_page.expect("au moins une page");
     (env.progress)(0.95);
