@@ -25,6 +25,47 @@
 - **Sources PAL sur lecteur de salon** : vérifier sur BD-RE le 1080p25 en PsF, le 1080i50 et le 720p50 désentrelacé d'une
   source SD (couverts par les tests unitaires, jamais lus sur matériel).
 
+## Revue du code (23/12/2026) : améliorations à faire
+
+Mesures sur tout le Rust (35 000 lignes) et lecture des zones à risque, pas de chaque ligne. Numéros de ligne : commit `c579ea8`.
+Pas de grande réécriture : avancer par étapes, dans cet ordre.
+
+1. **Défauts à corriger**
+   - [ ] Génération qui plante : si le fil de construction panique, `App::poll` (`main.rs:855`) ignore le canal fermé et
+     l'interface reste « en cours ». Traiter `TryRecvError::Disconnected` comme un échec.
+   - [ ] Annulation reconnue seulement en français : `main.rs:867` cherche « annulee » dans le texte de l'erreur. Transmettre
+     `Error::Cancelled` au lieu d'une chaîne.
+   - [ ] `bench.rs` (`measure_runs_x264_and_reports_missing_hardware`) et `project.rs`
+     (`unavailable_hardware_encoder_falls_back_to_x264`) échouent sur un PC qui a Quick Sync : ils supposent son absence.
+   - [ ] `ProjectModel::validate` ignore les pages de pop-up (sons, images, langues non signalés avant la génération).
+2. **Mémoire** (bloquant pour un vrai film)
+   - [x] Clips écrits dès qu'ils sont prêts (`disc::DiscWriter`, 23/12/2026) : dans `.bdauthor_construction` (dossier de sortie),
+     déplacés dans `BDMV` à la fin ; retirés après une erreur ou une annulation, l'ancien disque reste intact. Pour refaire un
+     disque au même endroit, il faut donc la place de l'ancien et du nouveau. À partir du même cache d'encodage, sortie identique à
+     l'octet près. Pic mémoire mesuré sur 4 vidéos de 55 Mo : 370 → 203 Mo avec encodage, 284 → 113 Mo depuis le cache.
+   - [ ] Ensuite, multiplexage et vérification en flux : `film`, `vmux` (un `Vec` par paquet TS), `tsclip` et `check` (lit chaque
+     clip en entier, à plusieurs reprises) chargent encore une vidéo entière.
+3. **Découpage du générateur**
+   - [ ] `build_project` (928 lignes) : une fonction par étape, déjà numérotées dans les commentaires.
+   - [ ] Une description commune des destinations des boutons pour `project`, `editor::sim_buttons` et `coherence`, **avant** d'ajouter
+     le pop-up au vérificateur et au simulateur.
+4. **Pop-up** dans le vérificateur puis le simulateur (voir la section suivante).
+5. **Interface**, petit à petit, quand on y touche
+   - [ ] `App::update` (890 lignes), `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : une fonction par
+     fenêtre ou panneau.
+   - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
+   - [ ] Éditeurs de menus et de jaquette : partager l'historique (`editor::History` / `cover::EditHistory`), puis calques et aimantation.
+   - [ ] Déplacer la logique vers le cœur pour la tester (aucun test sur les 11 000 lignes de l'interface).
+
+Au fil de l'eau :
+- [ ] Erreurs : beaucoup de `Result<_, String>` dans le cœur ; préférer un type d'erreur. Certains messages (`ParseError`) sont en
+  français dans le code, donc non traduisibles.
+- [ ] Style : environ 240 avertissements clippy, 706 lignes de plus de 160 caractères (une de 2 102 dans `main.rs`).
+- [ ] Tests : 15 fichiers sautent des vérifications sans ffmpeg et s'affichent réussis ; le rendre visible. Pas d'intégration
+  continue sur GitHub.
+- [ ] Documentation : séparer ce fichier en architecture, décisions et tâches ; la section 3 décrit encore la version Python.
+  `README_EN.md` et `README_GITHUB.md` semblent être d'anciennes copies ; code Python (`bdauthor/`, `tests/`) à archiver.
+
 ## Menu pop-up pendant la lecture (disque et éditeur faits ; simulateur et vérificateur à faire)
 
 - Décisions (01/12/2026) : **un modèle commun** à tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de

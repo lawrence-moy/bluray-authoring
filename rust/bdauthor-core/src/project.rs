@@ -9,7 +9,7 @@ use crate::trf;
 use crate::check::{check_bdmv, Report};
 use crate::style::ButtonStyle;
 use crate::design::{nav_applicable, Align, Designs, Item, Kind, NavAction, PageDesign, PageMusic, PageVisual, SlotReturn, Target};
-use crate::disc::write_bdmv;
+use crate::disc::DiscWriter;
 use crate::ffmpeg::{self, EncodeOpts, Error, Tools};
 use crate::film::{make_film_m2ts, make_still_m2ts};
 use crate::ig::py_round;
@@ -498,11 +498,11 @@ fn decor_pieces(layer: &RgbaImage, rects: &[(i32, i32, i32, i32)]) -> Vec<(i32, 
 
 /// Image fixe -> clip de fond numero `num` (m2ts + clpi dans `files`).
 #[allow(clippy::too_many_arguments)]
-fn still_clip(tools: &Tools, cancel: &AtomicBool, png: &Path, seconds: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, files: &mut BTreeMap<String, Vec<u8>>, num: u32) -> Result<ClipScan> {
+fn still_clip(tools: &Tools, cancel: &AtomicBool, png: &Path, seconds: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, files: &mut DiscWriter, num: u32) -> Result<ClipScan> {
     let (m2ts, _) = make_still_m2ts(tools, png, seconds, size, fps, opts, None, cancel)?;
     let sc = scan_clip(&m2ts)?;
-    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, *b"und", 0, None, "0100")?);
-    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts);
+    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, *b"und", 0, None, "0100")?)?;
+    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
     Ok(sc)
 }
 
@@ -532,7 +532,7 @@ fn file_id(p: &Path) -> String {
 /// Clip de fond numero `num` : image fixe `image` (fond fixe sans son : comme avant), ou fond anime/sonore (video du projet, ou
 /// `image` accompagnee de la musique), avec le calque `layer` (textes et images de la page) pose sur la video.
 #[allow(clippy::too_many_arguments)]
-fn menu_bg_clip(env: &BuildEnv, mb: &MenuBg, image: Option<&Path>, layer: Option<&RgbaImage>, tmp: &Path, name: &str, fond_s: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, files: &mut BTreeMap<String, Vec<u8>>, num: u32) -> Result<ClipScan> {
+fn menu_bg_clip(env: &BuildEnv, mb: &MenuBg, image: Option<&Path>, layer: Option<&RgbaImage>, tmp: &Path, name: &str, fond_s: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, files: &mut DiscWriter, num: u32) -> Result<ClipScan> {
     if !mb.animated() {
         let img = image.ok_or_else(|| Error::Format(tr("menu background: missing image").into()))?;
         return still_clip(env.tools, env.cancel, img, fond_s, size, fps, opts, files, num);
@@ -571,15 +571,15 @@ fn menu_bg_clip(env: &BuildEnv, mb: &MenuBg, image: Option<&Path>, layer: Option
         }
     };
     let sc = scan_clip(&m2ts)?;
-    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, mb.lang, 0, None, "0100")?);
-    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts);
+    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, mb.lang, 0, None, "0100")?)?;
+    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
     Ok(sc)
 }
 
 /// Fond propre a une page personnalisee : compose (base + textes + images), ou, avec un fond video, calque des textes et images
 /// pose sur la video ; puis encode.
 #[allow(clippy::too_many_arguments)]
-fn own_background(env: &BuildEnv, mb: &MenuBg, base: &Option<PathBuf>, size: (u32, u32), decor: &[Decor], tmp: &Path, name: &str, seconds: f64, fps: &str, opts: &EncodeOpts, files: &mut BTreeMap<String, Vec<u8>>, num: u32) -> Result<ClipScan> {
+fn own_background(env: &BuildEnv, mb: &MenuBg, base: &Option<PathBuf>, size: (u32, u32), decor: &[Decor], tmp: &Path, name: &str, seconds: f64, fps: &str, opts: &EncodeOpts, files: &mut DiscWriter, num: u32) -> Result<ClipScan> {
     if mb.video.is_some() {
         let layer = env.renderer.compose_layer(size, decor).map_err(Error::Format)?;
         return menu_bg_clip(env, mb, None, Some(&layer), tmp, name, seconds, size, fps, opts, files, num);
@@ -1023,7 +1023,8 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = TmpDir(std::env::temp_dir().join(format!("bdauthor_build_{}_{nanos}", std::process::id())));
     std::fs::create_dir_all(&tmp.0)?;
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // les clips sont ecrits au fur et a mesure (voir `DiscWriter`) : seule la video en cours est en memoire
+    let mut files = DiscWriter::new(out_dir)?;
     let mut scans: Vec<ClipScan> = Vec::new();
     let mut durations: Vec<f64> = Vec::new();
     let mut pg_info: Vec<Vec<(u16, [u8; 3])>> = Vec::new();
@@ -1262,9 +1263,9 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         };
         let sc = scan_clip(&m2ts)?;
         let pg_langs: Vec<[u8; 3]> = pg.iter().map(|x| x.1).collect();
-        files.insert(format!("CLIPINF/{i:05}.clpi"), make_clip_clpi_tracks(&m2ts, &a_langs, 0, None, "0100", &pg_langs)?);
+        files.insert(format!("CLIPINF/{i:05}.clpi"), make_clip_clpi_tracks(&m2ts, &a_langs, 0, None, "0100", &pg_langs)?)?;
         pg_info.push(pg);
-        files.insert(format!("STREAM/{i:05}.m2ts"), m2ts);
+        files.insert(format!("STREAM/{i:05}.m2ts"), m2ts)?;
         scans.push(sc);
     }
     (env.progress)(0.86);
@@ -1491,7 +1492,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     // `looping` : fond anime ou sonore (le menu tourne alors toujours en boucle)
     // clips de fond animes ou sonores (pour le resume de la construction)
     let anim_clips: std::cell::RefCell<BTreeSet<u32>> = Default::default();
-    let add_menu_page = |files: &mut BTreeMap<String, Vec<u8>>, buttons: &[MenuButton], pix: &[u64], ig_num: u32, pl_num: u32, bg_num: u32, bgscan: &ClipScan, label: &str, looping: bool, anim_fps: u32, auto_launch: bool| -> Result<MenuStats> {
+    let add_menu_page = |files: &mut DiscWriter, buttons: &[MenuButton], pix: &[u64], ig_num: u32, pl_num: u32, bg_num: u32, bgscan: &ClipScan, label: &str, looping: bool, anim_fps: u32, auto_launch: bool| -> Result<MenuStats> {
         let pts = required_ics_pts(pix, (menu_size.0 as u64, menu_size.1 as u64), 42956, 9000);
         let clip = build_menu_clip(buttons, &MenuOptions { ics_pts: pts, video_size: menu_size, ui_model: 0, rgb_colors: 63, frame_rate_code: FRAME_RATES.iter().find(|r| r.0 == bgscan.fps).map_or(1, |r| r.2),
             anim_fps: if anim_fps == 0 { crate::design::DEFAULT_ANIM_FPS } else { anim_fps } as f64 }).map_err(Error::Format)?;
@@ -1500,8 +1501,8 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         }
         if looping { anim_clips.borrow_mut().insert(bg_num); }
         let stats = MenuStats { pts, bytes: clip.m2ts.len(), objects: clip.menu.ods.len(), palette: clip.menu.pds.entries.len() };
-        files.insert(format!("STREAM/{ig_num:05}.m2ts"), clip.m2ts);
-        files.insert(format!("CLIPINF/{ig_num:05}.clpi"), clip.clpi);
+        files.insert(format!("STREAM/{ig_num:05}.m2ts"), clip.m2ts)?;
+        files.insert(format!("CLIPINF/{ig_num:05}.clpi"), clip.clpi)?;
         files.insert(format!("PLAYLIST/{pl_num:05}.mpls"), make_playlist(&PlaylistParams {
             clip: format!("{bg_num:05}"), in_time: (bgscan.start90 / 2) as u32, out_time: (bgscan.end90 / 2) as u32,
             video: VideoStn { pid: bgscan.video.0, coding: bgscan.video.1, fmt_rate: bgscan.video_code },
@@ -1510,7 +1511,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             // 2 = arret infini sur la derniere image : le menu ne redemarre pas ; un fond anime ou sonore tourne toujours en boucle
             still_mode: if boucle || looping || auto_launch { 0 } else { 2 },
             ..Default::default()
-        }));
+        }))?;
         Ok(stats)
     };
 
@@ -1734,8 +1735,8 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         }
         let num = POPUP_CLIP_BASE + v as u32;
         (env.log)(&trf!("{}: {} page(s), {} KB", what_v, npp, format!("{:.0}", clip.m2ts.len() as f64 / 1024.0)));
-        files.insert(format!("STREAM/{num:05}.m2ts"), clip.m2ts);
-        files.insert(format!("CLIPINF/{num:05}.clpi"), clip.clpi);
+        files.insert(format!("STREAM/{num:05}.m2ts"), clip.m2ts)?;
+        files.insert(format!("CLIPINF/{num:05}.clpi"), clip.clpi)?;
         popup_clips.insert(v, (num, pts));
     }
     let first_page = first_page.expect("au moins une page");
@@ -1760,13 +1761,13 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             Some(&(num, pts)) => PlaylistParams { with_menu: true, menu_clip: format!("{num:05}"), menu_in: (pts / 2) as u32, menu_out: (pts / 2 + 1501) as u32, ig_lang: lang, ..pp },
             None => pp,
         };
-        files.insert(format!("PLAYLIST/{i:05}.mpls"), make_playlist(&pp));
+        files.insert(format!("PLAYLIST/{i:05}.mpls"), make_playlist(&pp))?;
         video_params.push(pp);
     }
     let play_all_pl = if play_all_title.is_some() {
         let pl = next_pl;
         next_pl += 1;
-        files.insert(format!("PLAYLIST/{pl:05}.mpls"), make_playlist_multi(&video_params));
+        files.insert(format!("PLAYLIST/{pl:05}.mpls"), make_playlist_multi(&video_params))?;
         Some(pl)
     } else {
         None
@@ -1795,8 +1796,8 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             let num = next_bg;
             next_bg += 1;
             let sc = scan_clip(&m2ts)?;
-            files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, lang, 0, None, "0100")?);
-            files.insert(format!("STREAM/{num:05}.m2ts"), m2ts);
+            files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, lang, 0, None, "0100")?)?;
+            files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
             let (pid_a, type_a, code_a) = *sc.audio_codes.first().ok_or_else(|| Error::Format(tr("opening sequence without audio").into()))?;
             let pl = next_pl;
             next_pl += 1;
@@ -1804,14 +1805,14 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
                 clip: format!("{num:05}"), in_time: (sc.start90 / 2) as u32, out_time: (sc.end90 / 2) as u32,
                 video: VideoStn { pid: sc.video.0, coding: sc.video.1, fmt_rate: sc.video_code },
                 audio: Some(AudioStn { pid: pid_a, coding: type_a, fmt_rate: code_a, lang }), with_menu: false, ..Default::default()
-            }));
+            }))?;
             Some(pl)
         }
     };
     let _ = (next_pl, next_bg);
     let anim = anim_clips.borrow().clone();
     if !anim.is_empty() {
-        let bytes: usize = anim.iter().filter_map(|num| files.get(&format!("STREAM/{num:05}.m2ts"))).map(Vec::len).sum();
+        let bytes: u64 = anim.iter().filter_map(|num| files.stream_len(&format!("STREAM/{num:05}.m2ts"))).sum();
         (env.log)(&trf!("animated or sound menu backgrounds: {} clip(s), {} MB in total", anim.len(), format!("{:.0}", bytes as f64 / 1e6)));
     }
     let jump_back = Command::new(JUMP_TITLE_REG_INSN, R_RETURN, 0);
@@ -1865,9 +1866,9 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         }
         None => 0,
     };
-    files.insert("MovieObject.bdmv".into(), MovieObjectBdmv { version: "0100".into(), objects: objs }.pack());
+    files.insert("MovieObject.bdmv".into(), MovieObjectBdmv { version: "0100".into(), objects: objs }.pack())?;
     let title_objs: Vec<u16> = (1..=total_titles as u16).collect();
-    files.insert("index.bdmv".into(), make_index(fp, 0, &title_objs, b"bdauthor"));
+    files.insert("index.bdmv".into(), make_index(fp, 0, &title_objs, b"bdauthor"))?;
     // sons des menus (AUXDATA/sound.bdmv)
     if !sound_ids.is_empty() {
         let mut by_id: Vec<(&String, u8)> = sound_ids.iter().map(|(f, k)| (f, *k)).collect();
@@ -1880,10 +1881,11 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         }
         let data = crate::sound::make_sound_bdmv(&sounds);
         (env.log)(&trf!("menu sounds: {} sound(s), {} s in total, {} KB", sounds.len(), format!("{:.1}", sounds.iter().map(|s| s.seconds()).sum::<f64>()), format!("{:.0}", data.len() as f64 / 1024.0)));
-        files.insert("AUXDATA/sound.bdmv".into(), data);
+        files.insert("AUXDATA/sound.bdmv".into(), data)?;
     }
 
-    write_bdmv(out_dir, &files)?;
+    let total_stream_bytes = files.total_stream_bytes() as usize;
+    files.finish()?;
     let report = check_bdmv(&out_dir.join("BDMV"));
     (env.progress)(1.0);
     Ok(BuildInfo {
@@ -1891,7 +1893,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
         chapters: marks.iter().enumerate().filter(|(_, m)| m.len() > 1).map(|(i, m)| (i + 1, m.len())).collect(),
         format: fmt, menu_size, ics_pts_s: first_page.pts as f64 / 90000.0, menu_bytes: first_page.bytes,
         menu_objects: first_page.objects, palette_entries: first_page.palette,
-        total_stream_bytes: files.iter().filter(|(k, _)| k.starts_with("STREAM")).map(|(_, v)| v.len()).sum(),
+        total_stream_bytes,
         durations_s: scans.iter().map(|sc| ((sc.end90 - sc.start90) as f64 / 90000.0 * 100.0).round() / 100.0).collect(),
         report,
     })
