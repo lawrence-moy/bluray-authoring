@@ -36,6 +36,7 @@ pub mod model;
 pub mod mpls;
 pub mod menu;
 pub mod sound;
+pub mod spool;
 pub mod mux;
 pub mod nav;
 pub mod occupancy;

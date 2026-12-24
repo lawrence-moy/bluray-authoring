@@ -49,6 +49,12 @@ impl From<std::io::Error> for Error {
         Error::Io(e)
     }
 }
+/// Message d'une fonction du multiplexage.
+impl From<String> for Error {
+    fn from(m: String) -> Self {
+        Error::Format(m)
+    }
+}
 impl From<crate::reader::ParseError> for Error {
     fn from(e: crate::reader::ParseError) -> Self {
         Error::Format(e.0)

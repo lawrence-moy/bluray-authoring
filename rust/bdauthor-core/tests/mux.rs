@@ -133,3 +133,42 @@ fn film_de_reference() {
     check("ref_film", &m);
     check("ref_film_clpi", &make_clip_clpi(&m, *b"und", b'0', None, "0100").unwrap());
 }
+
+/// Lecture par morceaux et multiplexage dans un fichier : memes octets et meme analyse qu'en memoire, rien ne reste a cote.
+#[test]
+fn fichier_tampon_et_memoire_donnent_le_meme_clip() {
+    use std::path::Path;
+    let dir = std::env::temp_dir().join(format!("bdauthor_flux_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (spool, out) = (dir.join("tampon"), dir.join("clip.m2ts"));
+    let remux = |src: Source, out: &Path| {
+        let (enc, store) = load_file(src, &spool).unwrap();
+        mux_file(&store, &enc, &[*b"fra"], &[], out).unwrap()
+    };
+    // flux de ffmpeg (AC-3), puis clip dont la piste TrueHD a recu son coeur AC-3
+    let ts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/enc_court.ts");
+    let court = mux_encoded(&load_encoded(&data("enc_court.ts")).unwrap(), *b"fra").unwrap().0;
+    let mut enc = load_encoded(&data("enc_truehd.ts")).unwrap();
+    attach_truehd_cores(&mut enc, &[true]).unwrap();
+    let thd = dir.join("thd.m2ts");
+    std::fs::write(&thd, mux_encoded(&enc, *b"fra").unwrap().0).unwrap();
+    let thd_again = mux_encoded(&load_encoded_m2ts(&std::fs::read(&thd).unwrap()).unwrap(), *b"fra").unwrap().0;
+    for (src, want) in [(Source::TsFile(&ts), &court), (Source::M2tsFile(&thd), &thd_again)] {
+        assert_eq!(remux(src, &out).octets, want.len());
+        assert!(std::fs::read(&out).unwrap() == *want);
+        let sc = scan_source(Source::M2tsFile(&out)).unwrap();
+        assert_eq!(sc.num_packets, want.len() / 192);
+        assert_eq!(clip_clpi(&sc, &[*b"fra"], 0, None, "0100", &[]), make_clip_clpi(want, *b"fra", 0, None, "0100").unwrap());
+    }
+    // clip coupe au milieu d'un paquet : refuse, comme en memoire
+    let cut = std::fs::read(&out).unwrap();
+    std::fs::write(&out, &cut[..cut.len() - 100]).unwrap();
+    assert!(scan_source(Source::M2tsFile(&out)).is_err());
+    // multiplexage impossible : pas de fichier inacheve
+    let (mut enc, store) = load_file(Source::M2tsFile(&thd), &spool).unwrap();
+    enc.video.clear();
+    assert!(mux_file(&store, &enc, &[*b"fra"], &[], &out).is_err() && !out.exists());
+    drop(store);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "seul thd.m2ts reste");
+    std::fs::remove_dir_all(dir).unwrap();
+}

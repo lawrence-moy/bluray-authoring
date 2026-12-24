@@ -11,7 +11,8 @@ use crate::style::ButtonStyle;
 use crate::design::{nav_applicable, Align, Designs, Item, Kind, NavAction, PageDesign, PageMusic, PageVisual, SlotReturn, Target};
 use crate::disc::DiscWriter;
 use crate::ffmpeg::{self, EncodeOpts, Error, Tools};
-use crate::film::{make_film_m2ts, make_still_m2ts};
+use crate::film::make_still_file;
+use crate::m2ts::Source;
 use crate::ig::py_round;
 use crate::json::{self, Value};
 use crate::menu::{build_menu_clip, required_ics_pts, MenuButton, MenuOptions};
@@ -19,7 +20,7 @@ use crate::mobj::{ADD_RI_INSN, CMP_LT_RI_INSN, Command, MovieObject, MovieObject
 use crate::convert::{generate_pages, GenVideo};
 use crate::nav::{make_index, make_playlist, make_playlist_multi, AudioStn, PlaylistParams, VideoStn};
 use crate::palette::RgbaImage;
-use crate::tsclip::{make_clip_clpi, make_clip_clpi_tracks, py_floordiv, scan_clip, ClipScan, FRAME_RATES};
+use crate::tsclip::{clip_clpi, py_floordiv, scan_source, ClipScan, FRAME_RATES};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -496,14 +497,39 @@ fn decor_pieces(layer: &RgbaImage, rects: &[(i32, i32, i32, i32)]) -> Vec<(i32, 
     out
 }
 
+/// Le fichier est un clip complet utilisable (cache).
+fn is_clip(f: &Path) -> bool { std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() % 192 == 0) }
+
+/// Clip pris dans le cache (`cache_file`) s'il y est ; sinon produit par `make`, dans le cache s'il y en a un.
+fn cached_clip(files: &DiscWriter, cache_file: Option<PathBuf>, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+    let Some(c) = cache_file else {
+        let f = files.work_path("clip.m2ts");
+        make(&f)?;
+        return Ok(f);
+    };
+    if !is_clip(&c) {
+        std::fs::create_dir_all(c.parent().unwrap_or(Path::new(".")))?;
+        let t = c.with_extension("m2ts.tmp");
+        make(&t)?;
+        std::fs::rename(&t, &c)?;
+    }
+    Ok(c)
+}
+
+/// Ajoute au disque le clip numero `num`, lu dans `file`, et son .clpi.
+fn add_clip(files: &mut DiscWriter, num: u32, file: &Path, audio_langs: &[[u8; 3]], pg_langs: &[[u8; 3]]) -> Result<ClipScan> {
+    let sc = scan_source(Source::M2tsFile(file))?;
+    files.insert(format!("CLIPINF/{num:05}.clpi"), clip_clpi(&sc, audio_langs, 0, None, "0100", pg_langs))?;
+    files.insert_clip(format!("STREAM/{num:05}.m2ts"), file)?;
+    Ok(sc)
+}
+
 /// Image fixe -> clip de fond numero `num` (m2ts + clpi dans `files`).
 #[allow(clippy::too_many_arguments)]
 fn still_clip(tools: &Tools, cancel: &AtomicBool, png: &Path, seconds: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, files: &mut DiscWriter, num: u32) -> Result<ClipScan> {
-    let (m2ts, _) = make_still_m2ts(tools, png, seconds, size, fps, opts, None, cancel)?;
-    let sc = scan_clip(&m2ts)?;
-    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, *b"und", 0, None, "0100")?)?;
-    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
-    Ok(sc)
+    let f = files.work_path("clip.m2ts");
+    make_still_file(tools, png, seconds, size, fps, opts, None, cancel, &f)?;
+    add_clip(files, num, &f, &[*b"und"], &[])
 }
 
 /// Fond anime (video) et/ou sonore (musique) des menus du projet.
@@ -557,23 +583,10 @@ fn menu_bg_clip(env: &BuildEnv, mb: &MenuBg, image: Option<&Path>, layer: Option
                       mb.seconds, opts.crf, opts.preset, opts.audio_bitrate, String::from_utf8_lossy(&mb.lang)).as_bytes())
     );
     let cache_file = mb.cache.as_ref().map(|d| d.join(format!("fond_{key}.m2ts")));
-    let m2ts = match cache_file.as_ref().and_then(|c| std::fs::read(c).ok()).filter(|b| !b.is_empty() && b.len() % 192 == 0) {
-        Some(b) => b,
-        None => {
-            let (m, _) = crate::film::make_menu_bg_m2ts(env.tools, visual, layer_png.as_ref().map(|l| l.0.as_path()), mb.music.as_deref(), mb.seconds, size, fps, mb.lang, opts, None, env.cancel)?;
-            if let Some(c) = &cache_file {
-                std::fs::create_dir_all(c.parent().unwrap_or(Path::new(".")))?;
-                let t = c.with_extension("m2ts.tmp");
-                std::fs::write(&t, &m)?;
-                std::fs::rename(&t, c)?;
-            }
-            m
-        }
-    };
-    let sc = scan_clip(&m2ts)?;
-    files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, mb.lang, 0, None, "0100")?)?;
-    files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
-    Ok(sc)
+    let clip = cached_clip(files, cache_file, |f| {
+        crate::film::make_menu_bg_file(env.tools, visual, layer_png.as_ref().map(|l| l.0.as_path()), mb.music.as_deref(), mb.seconds, size, fps, mb.lang, opts, None, env.cancel, f).map(|_| ())
+    })?;
+    add_clip(files, num, &clip, &[mb.lang], &[])
 }
 
 /// Fond propre a une page personnalisee : compose (base + textes + images), ou, avec un fond video, calque des textes et images
@@ -894,12 +907,12 @@ fn get_usize(v: Option<&Value>, what: &str) -> Result<Option<usize>> {
 /// chaque langue ait le meme numero dans toutes les videos) avec son code de langue.
 type SubSlot = (Option<crate::subtitle::SubTrackCfg>, [u8; 3]);
 
-/// Ajoute les pistes de sous-titres `cfg` a un clip encode (remuxage). Retourne le nouveau clip et les flux PG declares (PID, langue).
+/// Ajoute les pistes de sous-titres `cfg` au clip encode `m2ts` (remuxage dans le fichier `out`). Retourne les flux PG declares (PID, langue).
 /// `keep_empty` : garde aussi les pistes sans replique affichable (numerotation par langues) ; sinon elles sont ignorees.
 #[allow(clippy::too_many_arguments)]
 fn add_subtitles(
-    env: &mut BuildEnv, src: &Path, base: &Path, cfg: &[SubSlot], keep_empty: bool, audio_langs: &[[u8; 3]], tmp: &Path, m2ts: &[u8], num: usize, video_fps: f64,
-) -> Result<(Vec<u8>, Vec<(u16, [u8; 3])>)> {
+    env: &mut BuildEnv, src: &Path, base: &Path, cfg: &[SubSlot], keep_empty: bool, audio_langs: &[[u8; 3]], tmp: &Path, m2ts: &Path, out: &Path, num: usize, video_fps: f64,
+) -> Result<Vec<(u16, [u8; 3])>> {
     use crate::subtitle::{load_cues, shift, SubSource};
     let abs = |f: &str| -> PathBuf { let q = Path::new(f); if q.is_absolute() { q.to_path_buf() } else { base.join(q) } };
     let mut specs = Vec::new();
@@ -927,7 +940,7 @@ fn add_subtitles(
         }
         specs.push(crate::film::SubSpec { lang: *tl, cues: shift(&cues, t.offset_ms), style });
     }
-    let enc = crate::film::load_encoded_m2ts(m2ts)?;
+    let (enc, store) = crate::film::load_file(Source::M2tsFile(m2ts), &tmp.join("sous_titres.tampon"))?;
     let tracks = crate::film::encode_sub_tracks(&enc, &specs, env.renderer)?;
     let mut kept = Vec::new();
     for (k, t) in tracks.into_iter().enumerate() {
@@ -941,9 +954,9 @@ fn add_subtitles(
         }
     }
     let n_sets: usize = kept.iter().map(|t| t.specs.len()).sum();
-    let (out, _) = crate::film::mux_encoded_tracks(&enc, audio_langs, &kept)?;
+    crate::film::mux_file(&store, &enc, audio_langs, &kept, out)?;
     (env.log)(&trf!("   {} subtitle track(s) added ({} segments)", kept.len(), n_sets));
-    Ok((out, kept.iter().enumerate().map(|(k, t)| (crate::pgs::PG_PID0 + k as u16, t.lang)).collect()))
+    Ok(kept.iter().enumerate().map(|(k, t)| (crate::pgs::PG_PID0 + k as u16, t.lang)).collect())
 }
 
 /// Pistes de sous-titres de chaque video quand le projet a une liste de langues : la piste k de chaque video est la langue de rang k
@@ -1023,7 +1036,7 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = TmpDir(std::env::temp_dir().join(format!("bdauthor_build_{}_{nanos}", std::process::id())));
     std::fs::create_dir_all(&tmp.0)?;
-    // les clips sont ecrits au fur et a mesure (voir `DiscWriter`) : seule la video en cours est en memoire
+    // les clips sont ecrits au fur et a mesure (voir `DiscWriter`) : ni les videos ni les fonds ne sont gardes en memoire
     let mut files = DiscWriter::new(out_dir)?;
     let mut scans: Vec<ClipScan> = Vec::new();
     let mut durations: Vec<f64> = Vec::new();
@@ -1195,12 +1208,12 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
                     keys.push(cache_key_with(&src, lang, &EncodeOpts { encoder: crate::hwenc::VideoEncoder::X264, ..eopts.clone() }, &info, &a_sig)?);
                 }
                 keys.iter().map(|k| d.join(format!("{k}.m2ts")))
-                    .find_map(|f| std::fs::read(&f).ok().filter(|b| !b.is_empty() && b.len() % 192 == 0).map(|b| (b, f)))
+                    .find(|f| is_clip(f))
             }
             None => None,
         };
-        let m2ts = match cached {
-            Some((b, _)) => { (env.log)(tr("   (already encoded: cache)")); b }
+        let clip = match cached {
+            Some(f) => { (env.log)(tr("   (already encoded: cache)")); f }
             None => {
                 // volume normalise en deux passes : mesure de chaque piste avant l'encodage (inutile quand le cache sert)
                 for (k, x) in a_tracks.iter_mut().enumerate().filter(|(_, x)| x.normalize == Some(true)) {
@@ -1219,53 +1232,59 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
                 let before: f64 = weights[..i].iter().sum();
                 let (lo, hi) = (before / total_w * 0.85, (before + weights[i]) / total_w * 0.85);
                 let progress = &mut *env.progress;
-                let first = crate::film::make_film_m2ts_tracks(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel);
-                let (m, st) = match first {
+                // avec un cache, le clip y est ecrit directement ; son nom definitif depend de l'encodeur finalement retenu
+                let made = match &cache_dir {
+                    Some(d) => { std::fs::create_dir_all(d)?; d.join(format!("encodage_{}.m2ts.tmp", std::process::id())) }
+                    None => files.work_path("clip.m2ts"),
+                };
+                let first = crate::film::make_film_file(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel, &made);
+                let st = match first {
                     // la copie n'a pas donne un flux utilisable : on reencode la video normalement
                     Err(e) if eopts.copy_video && !matches!(e, Error::Cancelled) => {
                         (env.log)(&trf!("   the copy failed ({}): re-encoding the video instead", e));
                         eopts.copy_video = false;
                         eopts.video_kbps = target_kbps;
-                        crate::film::make_film_m2ts_tracks(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel)?
+                        crate::film::make_film_file(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel, &made)?
                     }
                     // encodeur materiel : echec ou flux non conforme -> x264, pour cette video et les suivantes
                     Err(e) if eopts.encoder != crate::hwenc::VideoEncoder::X264 && !matches!(e, Error::Cancelled) => {
                         (env.log)(&trf!("   {}: {}; encoded again by x264", tr(eopts.encoder.label()), e));
                         hw_refused = true;
                         eopts.encoder = crate::hwenc::VideoEncoder::X264;
-                        crate::film::make_film_m2ts_tracks(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel)?
+                        crate::film::make_film_file(env.tools, &src, &a_langs, &a_tracks, &eopts, None, &mut |f| progress(lo + (hi - lo) * f), env.cancel, &made)?
                     }
                     r => r?,
                 };
                 (env.log)(&trf!("   {}: {} frames, {} audio frames", st.cible, st.images, st.trames_audio));
-                if let Some(d) = &cache_dir {
-                    std::fs::create_dir_all(d)?;
-                    let f = d.join(format!("{}.m2ts", cache_key_with(&src, lang, &eopts, &info, &a_sig)?));
-                    let t = f.with_extension("m2ts.tmp");
-                    std::fs::write(&t, &m)?;
-                    std::fs::rename(&t, &f)?;
+                match &cache_dir {
+                    Some(d) => {
+                        let f = d.join(format!("{}.m2ts", cache_key_with(&src, lang, &eopts, &info, &a_sig)?));
+                        std::fs::rename(&made, &f)?;
+                        f
+                    }
+                    None => made,
                 }
-                m
             }
         };
         // sous-titres PGS : ajoutes par remuxage du clip encode (le cache ne contient pas les sous-titres)
-        let (m2ts, pg) = if n_slots > 0 {
+        let with_subs = files.work_path("sous_titres.m2ts");
+        let pg = if n_slots > 0 {
             // avec une liste de langues, toutes les videos ont les memes pistes (vides au besoin) : un meme numero = une meme langue
-            add_subtitles(env, &src, &base, &slots[i], true, &a_langs, &tmp.0, &m2ts, i + 1, info.fps())?
+            add_subtitles(env, &src, &base, &slots[i], true, &a_langs, &tmp.0, &clip, &with_subs, i + 1, info.fps())?
         } else if all_subs[i].is_empty() {
-            (m2ts, Vec::new())
+            Vec::new()
         } else {
             let cfg: Vec<SubSlot> = all_subs[i].iter().enumerate().map(|(k, t)| {
                 let tl: [u8; 3] = t.lang.as_bytes().try_into().map_err(|_| Error::Format(trf!("video {}, subtitles {}: invalid language", i + 1, k + 1)))?;
                 Ok((Some(t.clone()), tl))
             }).collect::<Result<_>>()?;
-            add_subtitles(env, &src, &base, &cfg, false, &a_langs, &tmp.0, &m2ts, i + 1, info.fps())?
+            add_subtitles(env, &src, &base, &cfg, false, &a_langs, &tmp.0, &clip, &with_subs, i + 1, info.fps())?
         };
-        let sc = scan_clip(&m2ts)?;
         let pg_langs: Vec<[u8; 3]> = pg.iter().map(|x| x.1).collect();
-        files.insert(format!("CLIPINF/{i:05}.clpi"), make_clip_clpi_tracks(&m2ts, &a_langs, 0, None, "0100", &pg_langs)?)?;
+        let sc = add_clip(&mut files, i as u32, if with_subs.exists() { &with_subs } else { &clip }, &a_langs, &pg_langs)?;
+        // sans cache, le clip d'avant les sous-titres ne sert plus
+        let _ = std::fs::remove_file(files.work_path("clip.m2ts"));
         pg_info.push(pg);
-        files.insert(format!("STREAM/{i:05}.m2ts"), m2ts)?;
         scans.push(sc);
     }
     (env.progress)(0.86);
@@ -1780,24 +1799,12 @@ pub fn build_project(project_path: &Path, out_dir: &Path, env: &mut BuildEnv) ->
             (env.log)(&trf!("opening sequence {} ...", f));
             let info = ffmpeg::probe(env.tools, &src)?;
             let cache_file = match &cache_dir { Some(d) => Some(d.join(format!("{}.m2ts", cache_key(&src, lang, &eopts, &info)?))), None => None };
-            let m2ts = match cache_file.as_ref().and_then(|c| std::fs::read(c).ok()).filter(|b| !b.is_empty() && b.len() % 192 == 0) {
-                Some(b) => b,
-                None => {
-                    let (m, _) = make_film_m2ts(env.tools, &src, lang, &eopts, None, &mut |_| {}, env.cancel)?;
-                    if let Some(c) = &cache_file {
-                        std::fs::create_dir_all(c.parent().unwrap_or(Path::new(".")))?;
-                        let t = c.with_extension("m2ts.tmp");
-                        std::fs::write(&t, &m)?;
-                        std::fs::rename(&t, c)?;
-                    }
-                    m
-                }
-            };
+            let clip = cached_clip(&files, cache_file, |f| {
+                crate::film::make_film_file(env.tools, &src, &[lang], &[], &eopts, None, &mut |_| {}, env.cancel, f).map(|_| ())
+            })?;
             let num = next_bg;
             next_bg += 1;
-            let sc = scan_clip(&m2ts)?;
-            files.insert(format!("CLIPINF/{num:05}.clpi"), make_clip_clpi(&m2ts, lang, 0, None, "0100")?)?;
-            files.insert(format!("STREAM/{num:05}.m2ts"), m2ts)?;
+            let sc = add_clip(&mut files, num, &clip, &[lang], &[])?;
             let (pid_a, type_a, code_a) = *sc.audio_codes.first().ok_or_else(|| Error::Format(tr("opening sequence without audio").into()))?;
             let pl = next_pl;
             next_pl += 1;

@@ -57,3 +57,23 @@ fn abandoned_build_keeps_the_previous_disc() {
     assert_eq!((names(&out.join("BDMV/STREAM")), std::fs::read(&clip).unwrap()), (vec!["00000.m2ts".to_string()], b"nouveau".to_vec()));
     std::fs::remove_dir_all(&out).unwrap();
 }
+
+#[test]
+fn clip_files_are_moved_or_copied() {
+    let (out, cache) = (dir("fichiers"), dir("fichiers_cache"));
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("c.m2ts"), [1; 192]).unwrap();
+    let mut w = DiscWriter::new(&out).unwrap();
+    let made = w.work_path("clip.m2ts");
+    std::fs::write(&made, [2; 384]).unwrap();
+    std::fs::write(w.work_path("reste.m2ts"), [3; 9]).unwrap();
+    w.insert_clip("STREAM/00000.m2ts".into(), &cache.join("c.m2ts")).unwrap();
+    w.insert_clip("STREAM/00001.m2ts".into(), &made).unwrap();
+    // le fichier du cache reste, celui de travail est deplace
+    assert!(cache.join("c.m2ts").exists() && !made.exists());
+    assert_eq!((w.stream_len("STREAM/00000.m2ts"), w.total_stream_bytes()), (Some(192), 576));
+    w.finish().unwrap();
+    assert_eq!((names(&out), names(&out.join("BDMV/STREAM"))), (vec!["BDMV".to_string(), "CERTIFICATE".into()], vec!["00000.m2ts".to_string(), "00001.m2ts".into()]));
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::remove_dir_all(&cache).unwrap();
+}

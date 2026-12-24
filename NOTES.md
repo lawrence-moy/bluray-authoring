@@ -43,8 +43,15 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
      déplacés dans `BDMV` à la fin ; retirés après une erreur ou une annulation, l'ancien disque reste intact. Pour refaire un
      disque au même endroit, il faut donc la place de l'ancien et du nouveau. À partir du même cache d'encodage, sortie identique à
      l'octet près. Pic mémoire mesuré sur 4 vidéos de 55 Mo : 370 → 203 Mo avec encodage, 284 → 113 Mo depuis le cache.
-   - [ ] Ensuite, multiplexage et vérification en flux : `film`, `vmux` (un `Vec` par paquet TS), `tsclip` et `check` (lit chaque
-     clip en entier, à plusieurs reprises) chargent encore une vidéo entière.
+   - [x] Lecture, multiplexage, analyse et vérification en flux (23/12/2026). `spool` : le contenu des images et trames va dans un
+     fichier tampon, seuls horodatages et positions restent en mémoire (`film::load_file`, `film::mux_file`, `vmux::mux_streams`).
+     `m2ts::Source` : lecture par blocs, pour `tsclip::scan_source` (une seule passe, le .clpi est fait à partir du `ClipScan`) et
+     `check`. Le cache et `DiscWriter::insert_clip` manipulent des fichiers. Les fonctions « en mémoire » restent pour les petits
+     flux et les tests. Sortie identique à l'octet près à l'ancienne version (vidéo copiée avec TrueHD, DTS, AC-3, LPCM,
+     sous-titres ; fond vidéo, musique, ouverture ; cache). Pic : 1531 → 53 Mo pour un clip de 344 Mo ; 52 Mo pour 2 h (AC-3).
+   - [ ] TrueHD recopié : une entrée en mémoire par unité (1200 par seconde), soit 985 Mo mesurés pour 2 h et une piste.
+   - Place disque : pendant la lecture, le dossier temporaire du système contient le flux de ffmpeg **et** le fichier tampon, soit
+     deux fois la taille de la vidéo (une fois auparavant).
 3. **Découpage du générateur**
    - [ ] `build_project` (928 lignes) : une fonction par étape, déjà numérotées dans les commentaires.
    - [ ] Une description commune des destinations des boutons pour `project`, `editor::sim_buttons` et `coherence`, **avant** d'ajouter

@@ -30,6 +30,30 @@ pub fn iter_packets(data: &[u8]) -> PResult<Packets<'_>> {
     Ok(Packets { data, n: 0 })
 }
 
+/// Lit le paquet numero `n` : en-tete de 4 octets (`head`) puis paquet TS de 188 octets.
+fn parse_packet(n: usize, head: u32, ts: &[u8]) -> PResult<TsPacket<'_>> {
+    if ts[0] != 0x47 {
+        return err(format!("octet de synchro absent au paquet {n}"));
+    }
+    let afc = (ts[3] >> 4) & 3;
+    let (mut pos, mut pcr) = (4usize, None);
+    if afc == 2 || afc == 3 {
+        let alen = ts[4] as usize;
+        if alen >= 7 && ts[5] & 0x10 != 0 {
+            let v = ts[6..12].iter().fold(0u64, |a, &b| (a << 8) | b as u64);
+            pcr = Some((v >> 15) * 300 + (v & 0x1FF));
+        }
+        pos = 5 + alen;
+    }
+    let payload = if afc == 1 || afc == 3 { ts.get(pos..).unwrap_or(&[]) } else { &[][..] };
+    Ok(TsPacket {
+        index: n, copy_permission: (head >> 30) as u8, ats: head & 0x3FFF_FFFF, pid: (((ts[1] & 0x1F) as u16) << 8) | ts[2] as u16,
+        pusi: (ts[1] >> 6) & 1 != 0, afc, cc: ts[3] & 15, pcr, payload,
+    })
+}
+
+fn be32(b: &[u8]) -> u32 { b[..4].iter().fold(0, |a, &x| (a << 8) | x as u32) }
+
 impl<'a> Iterator for Packets<'a> {
     type Item = PResult<TsPacket<'a>>;
     fn next(&mut self) -> Option<Self::Item> {
@@ -39,27 +63,66 @@ impl<'a> Iterator for Packets<'a> {
         }
         self.n += 1;
         let p = &self.data[n * SRC..(n + 1) * SRC];
-        let head = u32::from_be_bytes(p[..4].try_into().unwrap());
-        let ts = &p[4..];
-        if ts[0] != 0x47 {
-            return Some(err(format!("octet de synchro absent au paquet {n}")));
-        }
-        let afc = (ts[3] >> 4) & 3;
-        let (mut pos, mut pcr) = (4usize, None);
-        if afc == 2 || afc == 3 {
-            let alen = ts[4] as usize;
-            if alen >= 7 && ts[5] & 0x10 != 0 {
-                let v = ts[6..12].iter().fold(0u64, |a, &b| (a << 8) | b as u64);
-                pcr = Some((v >> 15) * 300 + (v & 0x1FF));
-            }
-            pos = 5 + alen;
-        }
-        let payload = if afc == 1 || afc == 3 { ts.get(pos..).unwrap_or(&[]) } else { &[][..] };
-        Some(Ok(TsPacket {
-            index: n, copy_permission: (head >> 30) as u8, ats: head & 0x3FFF_FFFF, pid: (((ts[1] & 0x1F) as u16) << 8) | ts[2] as u16,
-            pusi: (ts[1] >> 6) & 1 != 0, afc, cc: ts[3] & 15, pcr, payload,
-        }))
+        Some(parse_packet(n, be32(p), &p[4..]))
     }
+}
+
+/// Un flux a lire par morceaux, autant de fois que necessaire : fichier ou donnees en memoire.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// clip .m2ts en memoire
+    M2ts(&'a [u8]),
+    /// flux de ffmpeg (paquets de 188 octets) en memoire
+    Ts(&'a [u8]),
+    M2tsFile(&'a std::path::Path),
+    TsFile(&'a std::path::Path),
+}
+
+impl<'a> Source<'a> {
+    pub fn packets(&self) -> PResult<PacketReader<'a>> {
+        let io = |e: std::io::Error| ParseError(e.to_string());
+        let (input, unit): (Box<dyn std::io::Read + 'a>, usize) = match *self {
+            Source::M2ts(d) => (Box::new(d), SRC),
+            Source::Ts(d) => (Box::new(d), 188),
+            Source::M2tsFile(p) => (Box::new(std::fs::File::open(p).map_err(io)?), SRC),
+            Source::TsFile(p) => (Box::new(std::fs::File::open(p).map_err(io)?), 188),
+        };
+        Ok(PacketReader { input, unit, buf: Vec::new(), pos: 0, n: 0 })
+    }
+}
+
+/// Lecture des paquets par blocs, sans charger tout le flux.
+pub struct PacketReader<'a> {
+    input: Box<dyn std::io::Read + 'a>,
+    unit: usize,
+    buf: Vec<u8>,
+    pos: usize,
+    n: usize,
+}
+
+impl PacketReader<'_> {
+    const BLOCK: usize = 4096;
+
+    /// Paquet suivant (`None` : fin). Un bout de paquet a la fin est une erreur dans un clip, ignore dans un flux de ffmpeg.
+    pub fn next_packet(&mut self) -> PResult<Option<TsPacket<'_>>> {
+        if self.pos + self.unit > self.buf.len() {
+            use std::io::Read;
+            // les blocs font un nombre entier de paquets : un reste ne peut venir que de la fin du flux
+            self.buf.clear();
+            self.pos = 0;
+            (&mut self.input).take((Self::BLOCK * self.unit) as u64).read_to_end(&mut self.buf).map_err(|e| ParseError(e.to_string()))?;
+            if self.unit == SRC && self.buf.len() % SRC != 0 { return err("taille non multiple de 192"); }
+            if self.buf.len() < self.unit { return Ok(None); }
+        }
+        let p = &self.buf[self.pos..self.pos + self.unit];
+        self.pos += self.unit;
+        self.n += 1;
+        let (head, ts) = if self.unit == SRC { (be32(p), &p[4..]) } else { (0, p) };
+        parse_packet(self.n - 1, head, ts).map(Some)
+    }
+
+    /// Nombre de paquets lus.
+    pub fn count(&self) -> usize { self.n }
 }
 
 #[derive(Debug, Clone)]
@@ -98,29 +161,42 @@ pub fn parse_pes(pid: u16, first: usize, raw: &[u8]) -> PResult<Pes> {
     Ok(Pes { pid, first_packet: first, stream_id, pts, dts, data: raw[end..].to_vec(), declared_length: plen, header: raw[..end].to_vec() })
 }
 
+/// Reconstitue les PES d'un PID, paquet apres paquet.
+pub struct PesAssembler {
+    pub pid: u16,
+    buf: Option<Vec<u8>>,
+    first: usize,
+}
+
+impl PesAssembler {
+    pub fn new(pid: u16) -> Self { PesAssembler { pid, buf: None, first: 0 } }
+
+    /// Paquet suivant (ceux des autres PID sont ignores) ; rend le PES qui vient de se terminer.
+    pub fn push(&mut self, p: &TsPacket) -> PResult<Option<Pes>> {
+        if p.pid != self.pid || p.payload.is_empty() { return Ok(None); }
+        if !p.pusi {
+            if let Some(b) = self.buf.as_mut() { b.extend_from_slice(p.payload); }
+            return Ok(None);
+        }
+        let done = self.buf.replace(p.payload.to_vec());
+        let first = std::mem::replace(&mut self.first, p.index);
+        done.map(|b| parse_pes(self.pid, first, &b)).transpose()
+    }
+
+    /// Dernier PES, a la fin du flux.
+    pub fn finish(&mut self) -> PResult<Option<Pes>> {
+        self.buf.take().map(|b| parse_pes(self.pid, self.first, &b)).transpose()
+    }
+}
+
 /// Liste des PES complets d'un PID.
-pub fn reassemble(data: &[u8], pid: u16) -> PResult<Vec<Pes>> {
-    let mut out = Vec::new();
-    let mut buf: Option<Vec<u8>> = None;
-    let mut first = 0usize;
-    for p in iter_packets(data)? {
-        let p = p?;
-        if p.pid != pid || p.payload.is_empty() {
-            continue;
-        }
-        if p.pusi {
-            if let Some(b) = buf.take() {
-                out.push(parse_pes(pid, first, &b)?);
-            }
-            buf = Some(p.payload.to_vec());
-            first = p.index;
-        } else if let Some(b) = buf.as_mut() {
-            b.extend_from_slice(p.payload);
-        }
-    }
-    if let Some(b) = buf {
-        out.push(parse_pes(pid, first, &b)?);
-    }
+pub fn reassemble(data: &[u8], pid: u16) -> PResult<Vec<Pes>> { reassemble_from(Source::M2ts(data), pid) }
+
+/// Comme `reassemble`, sans charger tout le flux : seuls les PES du PID demande sont gardes.
+pub fn reassemble_from(src: Source, pid: u16) -> PResult<Vec<Pes>> {
+    let (mut out, mut asm, mut rd) = (Vec::new(), PesAssembler::new(pid), src.packets()?);
+    while let Some(p) = rd.next_packet()? { out.extend(asm.push(&p)?); }
+    out.extend(asm.finish()?);
     Ok(out)
 }
 

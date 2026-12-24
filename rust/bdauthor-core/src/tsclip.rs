@@ -10,10 +10,10 @@ pub const FRAME_RATES: [(f64, f64, u8); 6] =
     [(23.976, 3753.75, 1), (24.0, 3750.0, 2), (25.0, 3600.0, 3), (29.97, 3003.0, 4), (50.0, 1800.0, 6), (59.94, 1501.5, 7)];
 
 /// (pcr_pid, pmt_pid, [(stream_type, pid)]) d'apres la PAT et la PMT.
-pub fn parse_psi(data: &[u8]) -> PResult<(u16, u16, Vec<(u8, u16)>)> {
+pub fn parse_psi(src: Source) -> PResult<(u16, u16, Vec<(u8, u16)>)> {
     let section = |pid: u16| -> PResult<Vec<u8>> {
-        for p in iter_packets(data)? {
-            let p = p?;
+        let mut rd = src.packets()?;
+        while let Some(p) = rd.next_packet()? {
             if p.pid == pid && p.pusi {
                 let pl = p.payload;
                 let off = 1 + *pl.first().ok_or_else(|| ParseError("section PSI vide".into()))? as usize;
@@ -228,51 +228,69 @@ pub struct ClipScan {
     pub pg: Vec<u16>,
 }
 
-pub fn scan_clip(data: &[u8]) -> PResult<ClipScan> {
-    let (pcr_pid, pmt_pid, streams) = parse_psi(data)?;
+pub fn scan_clip(data: &[u8]) -> PResult<ClipScan> { scan_source(Source::M2ts(data)) }
+
+/// Analyse d'un clip en une seule lecture, sans le charger en entier.
+pub fn scan_source(src: Source) -> PResult<ClipScan> {
+    let (pcr_pid, pmt_pid, streams) = parse_psi(src)?;
     let vid = *streams.iter().find(|s| VIDEO_TYPES.contains(&s.0)).ok_or_else(|| ParseError("aucun flux video".into()))?;
     let aud: Vec<(u8, u16)> = streams.iter().copied().filter(|s| AUDIO_TYPES.contains(&s.0)).collect();
-    let vpes = reassemble(data, vid.1)?;
     let mut sps = None;
     let mut eps = Vec::new();
-    for e in &vpes {
-        for (t, off, ln) in nal_units(&e.data) {
-            if t == 7 {
-                if sps.is_none() {
-                    sps = Some(parse_sps(&e.data[off..off + ln])?);
-                }
-                eps.push((e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, e.first_packet, e.data.len()));
-                break;
+    let mut pts: Vec<u64> = Vec::new();
+    let mut on_video = |e: Pes| -> PResult<()> {
+        pts.extend(e.pts);
+        if let Some(&(_, off, ln)) = nal_units(&e.data).iter().find(|n| n.0 == 7) {
+            if sps.is_none() {
+                sps = Some(parse_sps(&e.data[off..off + ln])?);
             }
+            eps.push((e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, e.first_packet, e.data.len()));
+        }
+        Ok(())
+    };
+    // par piste audio : contenu du premier PES et plus petit PTS
+    let mut heads: Vec<(Option<Vec<u8>>, Option<u64>)> = vec![(None, None); aud.len()];
+    let on_audio = |h: &mut (Option<Vec<u8>>, Option<u64>), e: Pes| {
+        if let Some(p) = e.pts { h.1 = Some(h.1.map_or(p, |m| m.min(p))); }
+        h.0.get_or_insert(e.data);
+    };
+    let mut asm_v = PesAssembler::new(vid.1);
+    let mut asm_a: Vec<PesAssembler> = aud.iter().map(|a| PesAssembler::new(a.1)).collect();
+    let mut rd = src.packets()?;
+    while let Some(p) = rd.next_packet()? {
+        if let Some(e) = asm_v.push(&p)? { on_video(e)?; }
+        for (a, h) in asm_a.iter_mut().zip(&mut heads) {
+            if let Some(e) = a.push(&p)? { on_audio(h, e); }
         }
     }
+    if let Some(e) = asm_v.finish()? { on_video(e)?; }
+    for (a, h) in asm_a.iter_mut().zip(&mut heads) {
+        if let Some(e) = a.finish()? { on_audio(h, e); }
+    }
     let (w, h, prog) = sps.ok_or_else(|| ParseError("aucun SPS dans le flux video".into()))?;
-    let pts: Vec<u64> = vpes.iter().filter_map(|e| e.pts).collect();
     let fps = frame_rate(&pts)?;
-    let mut firsts = vec![*pts.iter().min().unwrap()];
+    let (Some(&first_v), Some(&last_v)) = (pts.iter().min(), pts.iter().max()) else { return err("aucune image video datee") };
+    let mut start90 = first_v;
     let mut audio_codes = Vec::new();
-    for &(t, pid) in &aud {
-        let a = reassemble(data, pid)?;
-        if let Some(m) = a.iter().filter_map(|e| e.pts).min() {
-            firsts.push(m);
-        }
-        let first = a.first().ok_or_else(|| ParseError("flux audio vide".into()))?;
+    for (&(t, pid), (first, min)) in aud.iter().zip(heads) {
+        if let Some(m) = min { start90 = start90.min(m); }
+        let first = first.ok_or_else(|| ParseError("flux audio vide".into()))?;
         let (fmt, rate) = if t == crate::lpcm::STREAM_TYPE {
-            crate::lpcm::attrs(&first.data)?
+            crate::lpcm::attrs(&first)?
         } else if crate::dts::TYPES.contains(&t) {
-            crate::dts::attrs(&first.data)?
+            crate::dts::attrs(&first)?
         } else if t == crate::truehd::STREAM_TYPE {
-            crate::truehd::attrs(&first.data)?
+            crate::truehd::attrs(&first)?
         } else {
-            ac3_attrs(&first.data)?
+            ac3_attrs(&first)?
         };
         audio_codes.push((pid, t, (fmt << 4) | rate));
     }
-    let rate_code = FRAME_RATES.iter().find(|r| r.0 == fps).unwrap().2;
+    let rate_code = FRAME_RATES.iter().find(|r| r.0 == fps).map_or(0, |r| r.2);
     let video_code = (video_format_code(h, prog)? << 4) | rate_code;
     Ok(ClipScan {
-        num_packets: data.len() / 192, pcr_pid, pmt_pid, video: (vid.1, vid.0), audio: aud.iter().map(|&(t, p)| (p, t)).collect(),
-        width: w, height: h, progressive: prog, fps, start90: *firsts.iter().min().unwrap(), end90: *pts.iter().max().unwrap(), eps, video_code, audio_codes,
+        num_packets: rd.count(), pcr_pid, pmt_pid, video: (vid.1, vid.0), audio: aud.iter().map(|&(t, p)| (p, t)).collect(),
+        width: w, height: h, progressive: prog, fps, start90, end90: last_v, eps, video_code, audio_codes,
         pg: streams.iter().filter(|s| s.0 == 0x90).map(|s| s.1).collect(),
     })
 }
@@ -326,9 +344,13 @@ pub fn make_clip_clpi_pg(data: &[u8], lang: [u8; 3], pad: u8, aspect_code: Optio
 
 /// Comme `make_clip_clpi_pg`, avec une langue par piste audio (`audio_langs[k]` pour la piste k ; la derniere sert aux suivantes).
 pub fn make_clip_clpi_tracks(data: &[u8], audio_langs: &[[u8; 3]], pad: u8, aspect_code: Option<u8>, version: &str, pg_langs: &[[u8; 3]]) -> PResult<Vec<u8>> {
-    let sc = scan_clip(data)?;
+    Ok(clip_clpi(&scan_clip(data)?, audio_langs, pad, aspect_code, version, pg_langs))
+}
+
+/// .clpi d'un clip deja analyse (voir `make_clip_clpi_tracks`).
+pub fn clip_clpi(sc: &ClipScan, audio_langs: &[[u8; 3]], pad: u8, aspect_code: Option<u8>, version: &str, pg_langs: &[[u8; 3]]) -> Vec<u8> {
     let (start45, end45) = ((sc.start90 / 2) as u32, (sc.end90 / 2) as u32);
-    let rate = py_floordiv(data.len() as f64, (end45 - start45) as f64 / 45000.0) as u32;
+    let rate = py_floordiv((sc.num_packets * SRC) as f64, (end45 - start45) as f64 / 45000.0) as u32;
     let aspect = aspect_code.unwrap_or(if (sc.width as f64 / sc.height as f64 - 16.0 / 9.0).abs() < 0.05 { 3 } else { 2 });
     let fill = |head: &[u8]| -> Vec<u8> {
         let mut v = head.to_vec();
@@ -346,7 +368,7 @@ pub fn make_clip_clpi_tracks(data: &[u8], audio_langs: &[[u8; 3]], pad: u8, aspe
     for (k, &pid) in pgs.iter().enumerate() {
         streams.push(Stream { pid, coding_type: 0x90, attrs: fill(&pg_langs.get(k).copied().unwrap_or(*b"und")) });
     }
-    Ok(Clpi {
+    Clpi {
         version: version.into(),
         clip_info: ClipInfo { clip_stream_type: 1, application_type: 1, is_cc5: 0, ts_recording_rate: rate, num_source_packets: sc.num_packets as u32, ..Default::default() },
         sequence: SequenceInfo { atc: vec![AtcSeq { spn_atc_start: 0, offset_stc_id: 0, stc: vec![StcSeq { pcr_pid: sc.pcr_pid, spn_stc_start: 0, start_time: start45, end_time: end45 }] }] },
@@ -355,5 +377,5 @@ pub fn make_clip_clpi_tracks(data: &[u8], audio_langs: &[[u8; 3]], pad: u8, aspe
         clip_mark: vec![0; 4],
         extension: vec![],
     }
-    .pack())
+    .pack()
 }

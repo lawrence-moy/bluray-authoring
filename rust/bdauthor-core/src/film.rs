@@ -1,8 +1,9 @@
 //! Du fichier video au clip .m2ts Blu-ray : ffmpeg (transcodage) puis lecture du TS produit et muxage — equivalent de la fin de `encode.py`.
 use crate::ffmpeg::{self, EncodeOpts, Error, Result, Tools};
-use crate::m2ts::reassemble;
+use crate::m2ts::{Pes, PesAssembler, Source};
 use crate::mux::{PesSpec, PmtStream};
 use crate::reader::*;
+use crate::spool::{Blob, Cursor, Memory, Span, Spool, Store};
 use crate::tsclip::{nal_units, parse_psi};
 use crate::vmux::*;
 use std::path::{Path, PathBuf};
@@ -74,13 +75,14 @@ pub fn avc_descriptor(sps_nal: &[u8]) -> Vec<u8> {
     vec![0x28, 4, sps_nal[1], sps_nal[2], sps_nal[3], 0xBF]
 }
 
+/// Flux encode, pret a etre multiplexe. `D` : contenu des images et trames en memoire, ou sa place dans un fichier tampon (`Spool`).
 #[derive(Debug, Clone)]
-pub struct Encoded {
-    pub video: Vec<VideoAu>,
+pub struct Encoded<D = Vec<u8>> {
+    pub video: Vec<VideoAu<D>>,
     /// premiere piste audio
-    pub audio: Vec<AudioFrame>,
+    pub audio: Vec<AudioFrame<D>>,
     /// pistes audio suivantes, dans l'ordre de la PMT
-    pub extra_audio: Vec<Vec<AudioFrame>>,
+    pub extra_audio: Vec<Vec<AudioFrame<D>>>,
     /// pour chaque piste (la premiere, puis les suivantes) : LPCM (sinon AC-3 ou DTS)
     pub lpcm: Vec<bool>,
     /// pour chaque piste : type de flux Blu-ray (0x81 AC-3, 0x80 LPCM, 0x82 / 0x85 / 0x86 DTS, DTS-HD HR, DTS-HD MA)
@@ -88,7 +90,7 @@ pub struct Encoded {
     pub sps: Vec<u8>,
 }
 
-impl Encoded {
+impl<D> Encoded<D> {
     /// Nombre de pistes audio.
     pub fn audio_tracks(&self) -> usize {
         if self.audio.is_empty() && self.extra_audio.is_empty() { 0 } else { 1 + self.extra_audio.len() }
@@ -96,119 +98,162 @@ impl Encoded {
 }
 
 /// Lit un MPEG-TS (paquets de 188 octets) produit par ffmpeg : unites d'acces video, trames AC3, SPS ; horodatages decales pour
-/// commencer a `START_PTS`.
-pub fn load_encoded(ts: &[u8]) -> PResult<Encoded> {
-    let mut data = Vec::with_capacity(ts.len() / 188 * 192);
-    for c in ts.chunks_exact(188) {
-        data.extend_from_slice(&[0, 0, 0, 0]);
-        data.extend_from_slice(c);
-    }
-    load_source_packets(&data)
-}
+/// commencer a `START_PTS`. Tout est garde en memoire (petits flux) ; voir `load_file` pour un film.
+pub fn load_encoded(ts: &[u8]) -> Result<Encoded> { load(Source::Ts(ts), &mut Memory) }
 
 /// Comme `load_encoded`, pour un clip .m2ts (paquets source de 192 octets) : permet de remultiplexer un clip, par exemple pour y
 /// ajouter des sous-titres sans refaire l'encodage.
-pub fn load_encoded_m2ts(m2ts: &[u8]) -> PResult<Encoded> {
-    load_source_packets(m2ts)
+pub fn load_encoded_m2ts(m2ts: &[u8]) -> Result<Encoded> { load(Source::M2ts(m2ts), &mut Memory) }
+
+/// Lit un flux en rangeant son contenu dans le fichier tampon `spool` (cree, supprime avec le `Spool` rendu).
+pub fn load_file(src: Source, spool: &Path) -> Result<(Encoded<Span>, Spool)> {
+    let mut store = Spool::create(spool)?;
+    let enc = load(src, &mut store)?;
+    Ok((enc, store))
 }
 
-fn load_source_packets(data: &[u8]) -> PResult<Encoded> {
-    let (_, _, streams) = parse_psi(&data)?;
+/// Une piste audio en cours de lecture.
+struct TrackLoader<D> {
+    asm: PesAssembler,
+    /// type de flux ; pour le DTS, celui que justifient les extensions rencontrees
+    codec: u8,
+    frames: Vec<AudioFrame<D>>,
+    /// derniere trame : gardee en memoire tant que la suite peut la completer
+    last: Option<AudioFrame>,
+    thd_rate: u32,
+    thd_anchor: Option<(u64, u64)>,
+}
+
+impl<D: Blob> TrackLoader<D> {
+    fn new(pid: u16, typ: u8) -> Self {
+        let codec = if crate::dts::TYPES.contains(&typ) { crate::dts::STREAM_DTS } else { typ };
+        TrackLoader { asm: PesAssembler::new(pid), codec, frames: Vec::new(), last: None, thd_rate: 0, thd_anchor: None }
+    }
+
+    /// Range la derniere trame.
+    fn flush(&mut self, store: &mut impl Store<D>) -> Result<()> {
+        let Some(f) = self.last.take() else { return Ok(()) };
+        if crate::dts::TYPES.contains(&self.codec) && self.codec != crate::dts::STREAM_DTS_HD_MA && !f.ext.is_empty() {
+            self.codec = crate::dts::stream_type([f.ext.as_slice()]);
+        }
+        self.frames.push(AudioFrame { pts: f.pts, data: store.put(f.data)?, ext: store.put(f.ext)? });
+        Ok(())
+    }
+
+    fn push(&mut self, store: &mut impl Store<D>, pts: u64, data: Vec<u8>, ext: Vec<u8>) -> Result<()> {
+        self.flush(store)?;
+        self.last = Some(AudioFrame { pts, data, ext });
+        Ok(())
+    }
+
+    /// Decoupe un PES en trames.
+    fn pes(&mut self, store: &mut impl Store<D>, e: Pes) -> Result<()> {
+        let no_pts = || ParseError("PES audio sans PTS".into());
+        let is_dts = crate::dts::TYPES.contains(&self.codec);
+        // DTS : une trame par PES (ffmpeg) ; dans un clip Blu-ray, l'extension HD est un second PES (extension 0x72)
+        if is_dts && crate::dts::pes_extension_id(&e.header) == Some(crate::dts::PES_EXT_HD) {
+            if let Some(last) = &mut self.last { last.ext.extend_from_slice(&e.data); }
+            return Ok(());
+        }
+        let pts = e.pts.ok_or_else(no_pts)?;
+        if is_dts {
+            let (core, ext) = crate::dts::split(&e.data)?;
+            // les horodatages d'un MKV sont arrondis a la milliseconde : la trame suit la precedente, sauf vrai trou
+            let pts = match &self.last {
+                Some(prev) => {
+                    let next = prev.pts + crate::dts::Core::parse(&prev.data)?.ticks();
+                    if pts.abs_diff(next) * 2 < crate::dts::Core::parse(core)?.ticks() { next } else { pts }
+                }
+                None => pts,
+            };
+            return self.push(store, pts, core.to_vec(), ext.to_vec());
+        }
+        if self.codec == crate::truehd::STREAM_TYPE {
+            match crate::dts::pes_extension_id(&e.header) {
+                // clip Blu-ray : un PES de coeur AC-3 (0x76) par trame, suivi des unites TrueHD (0x72) qui lui sont jointes
+                Some(crate::truehd::PES_EXT_CORE) => {
+                    for (k, fr) in ac3_frames(&e.data)?.into_iter().enumerate() {
+                        self.push(store, pts + k as u64 * AC3_FRAME_TICKS, fr.to_vec(), Vec::new())?;
+                    }
+                }
+                Some(crate::truehd::PES_EXT_TRUEHD) => match &mut self.last {
+                    Some(last) if last.ext.len() + e.data.len() <= crate::truehd::MAX_PES_BYTES => last.ext.extend_from_slice(&e.data),
+                    _ => self.push(store, pts, Vec::new(), e.data)?,
+                },
+                // flux de ffmpeg : unites TrueHD seules (le coeur AC-3 est encode a part, voir `attach_truehd_cores`) ; chaque
+                // unite est une trame sans coeur, datee d'apres le total d'echantillons depuis le dernier PTS fiable
+                _ => {
+                    let units = crate::truehd::units(&e.data, &mut self.thd_rate)?;
+                    if units.is_empty() { return Ok(()); }
+                    let rate = self.thd_rate;
+                    let (p0, mut n) = self.thd_anchor.filter(|&(p0, n)| crate::lpcm::pts_after(p0, n, rate).abs_diff(pts) <= 1440).unwrap_or((pts, 0));
+                    for u in units {
+                        self.push(store, crate::lpcm::pts_after(p0, n, rate), Vec::new(), u.data.to_vec())?;
+                        n += u.samples as u64;
+                    }
+                    self.thd_anchor = Some((p0, n));
+                }
+            }
+            return Ok(());
+        }
+        if self.codec == crate::lpcm::STREAM_TYPE {
+            // datees d'apres les echantillons deja passes dans le paquet (a 96 kHz une trame ne fait pas un nombre entier de ticks)
+            let mut n = 0u64;
+            for (fr, h) in crate::lpcm::frames(&e.data)? {
+                self.push(store, crate::lpcm::pts_after(pts, n, h.rate()), fr.to_vec(), Vec::new())?;
+                n += h.samples() as u64;
+            }
+            return Ok(());
+        }
+        for (k, fr) in ac3_frames(&e.data)?.into_iter().enumerate() {
+            self.push(store, pts + k as u64 * AC3_FRAME_TICKS, fr.to_vec(), Vec::new())?;
+        }
+        Ok(())
+    }
+}
+
+/// Lit un flux en une passe ; le contenu des images et des trames est range dans `store`.
+fn load<D: Blob, S: Store<D>>(src: Source, store: &mut S) -> Result<Encoded<D>> {
+    let (_, _, streams) = parse_psi(src)?;
     let vpid = streams.iter().find(|s| s.0 == 0x1B).ok_or_else(|| ParseError("aucun flux H.264".into()))?.1;
     // pistes audio dans l'ordre de la PMT : AC-3 (0x81), LPCM (0x80 ; ffmpeg ecrit les trames `pcm_bluray` en type prive 0x06)
     // DTS recopie (0x82, 0x85, 0x86, 0x8A) ou TrueHD recopie (0x83)
-    let atracks: Vec<(u16, u8)> = streams.iter().filter(|s| matches!(s.0, 0x81 | 0x80 | 0x06 | 0x83) || crate::dts::TYPES.contains(&s.0))
-        .map(|s| (s.1, if s.0 == 0x06 { 0x80 } else { s.0 })).collect();
-    let mut video = Vec::new();
+    let mut tracks: Vec<TrackLoader<D>> = streams.iter().filter(|s| matches!(s.0, 0x81 | 0x80 | 0x06 | 0x83) || crate::dts::TYPES.contains(&s.0))
+        .map(|s| TrackLoader::new(s.1, if s.0 == 0x06 { 0x80 } else { s.0 })).collect();
+    let mut video: Vec<VideoAu<D>> = Vec::new();
     let mut sps: Option<Vec<u8>> = None;
-    for e in reassemble(&data, vpid)? {
+    let mut on_video = |store: &mut S, e: Pes| -> Result<()> {
         if sps.is_none() {
-            if let Some(&(_, off, ln)) = nal_units(&e.data).iter().find(|n| n.0 == 7) {
-                sps = Some(e.data[off..off + ln].to_vec());
-            }
+            if let Some(&(_, off, ln)) = nal_units(&e.data).iter().find(|n| n.0 == 7) { sps = Some(e.data[off..off + ln].to_vec()); }
         }
-        video.push((e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, e.dts, e.data));
-    }
-    let mut tracks: Vec<Vec<(u64, Vec<u8>, Vec<u8>)>> = Vec::new();
-    let mut codecs = Vec::new();
-    for &(a, typ) in &atracks {
-        let mut audio: Vec<(u64, Vec<u8>, Vec<u8>)> = Vec::new();
-        let is_lpcm = typ == 0x80;
-        let mut thd_rate = 0u32;
-        let mut thd_anchor: Option<(u64, u64)> = None;
-        for e in reassemble(&data, a)? {
-            if typ == crate::truehd::STREAM_TYPE {
-                let pts = e.pts.ok_or_else(|| ParseError("PES audio sans PTS".into()))?;
-                match crate::dts::pes_extension_id(&e.header) {
-                    // clip Blu-ray : un PES de coeur AC-3 (0x76) par trame, suivi des unites TrueHD (0x72) qui lui sont jointes
-                    Some(crate::truehd::PES_EXT_CORE) => {
-                        for (k, fr) in ac3_frames(&e.data)?.into_iter().enumerate() {
-                            audio.push((pts + k as u64 * AC3_FRAME_TICKS, fr.to_vec(), Vec::new()));
-                        }
-                    }
-                    Some(crate::truehd::PES_EXT_TRUEHD) => match audio.last_mut() {
-                        Some(last) if last.2.len() + e.data.len() <= crate::truehd::MAX_PES_BYTES => last.2.extend_from_slice(&e.data),
-                        _ => audio.push((pts, Vec::new(), e.data.clone())),
-                    },
-                    // flux de ffmpeg : unites TrueHD seules (le coeur AC-3 est encode a part, voir `attach_truehd_cores`) ; chaque
-                    // unite est une trame sans coeur, datee d'apres le total d'echantillons depuis le dernier PTS fiable
-                    _ => {
-                        let units = crate::truehd::units(&e.data, &mut thd_rate)?;
-                        if units.is_empty() { continue; }
-                        let resync = thd_anchor.map_or(true, |(p0, n)| crate::lpcm::pts_after(p0, n, thd_rate).abs_diff(pts) > 1440);
-                        let (p0, mut n) = if resync { (pts, 0) } else { thd_anchor.unwrap() };
-                        for u in units {
-                            audio.push((crate::lpcm::pts_after(p0, n, thd_rate), Vec::new(), u.data.to_vec()));
-                            n += u.samples as u64;
-                        }
-                        thd_anchor = Some((p0, n));
-                    }
-                }
-                continue;
-            }
-            if crate::dts::TYPES.contains(&typ) {
-                // DTS : une trame par PES (ffmpeg) ; dans un clip Blu-ray, l'extension HD est un second PES (extension 0x72)
-                if crate::dts::pes_extension_id(&e.header) == Some(crate::dts::PES_EXT_HD) {
-                    if let Some(last) = audio.last_mut() { last.2.extend_from_slice(&e.data); }
-                    continue;
-                }
-                let pts = e.pts.ok_or_else(|| ParseError("PES audio sans PTS".into()))?;
-                let (core, ext) = crate::dts::split(&e.data)?;
-                // les horodatages d'un MKV sont arrondis a la milliseconde : la trame suit la precedente, sauf vrai trou
-                let pts = match audio.last() {
-                    Some(prev) => {
-                        let next = prev.0 + crate::dts::Core::parse(&prev.1)?.ticks();
-                        if pts.abs_diff(next) * 2 < crate::dts::Core::parse(core)?.ticks() { next } else { pts }
-                    }
-                    None => pts,
-                };
-                audio.push((pts, core.to_vec(), ext.to_vec()));
-                continue;
-            }
-            let pts = e.pts.ok_or_else(|| ParseError("PES audio sans PTS".into()))?;
-            if is_lpcm {
-                // datees d'apres les echantillons deja passes dans le paquet (a 96 kHz une trame ne fait pas un nombre entier de ticks)
-                let mut n = 0u64;
-                for (fr, h) in crate::lpcm::frames(&e.data)? {
-                    audio.push((crate::lpcm::pts_after(pts, n, h.rate()), fr.to_vec(), Vec::new()));
-                    n += h.samples() as u64;
-                }
-            } else {
-                for (k, fr) in ac3_frames(&e.data)?.into_iter().enumerate() {
-                    audio.push((pts + k as u64 * AC3_FRAME_TICKS, fr.to_vec(), Vec::new()));
-                }
-            }
+        video.push(VideoAu { pts: e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, dts: e.dts, data: store.put(e.data)? });
+        Ok(())
+    };
+    let mut asm = PesAssembler::new(vpid);
+    let mut rd = src.packets()?;
+    while let Some(p) = rd.next_packet()? {
+        if let Some(e) = asm.push(&p)? { on_video(store, e)?; }
+        for t in &mut tracks {
+            if let Some(e) = t.asm.push(&p)? { t.pes(store, e)?; }
         }
-        codecs.push(if crate::dts::TYPES.contains(&typ) { crate::dts::stream_type(audio.iter().map(|f| f.2.as_slice())) } else { typ });
-        tracks.push(audio);
     }
+    if let Some(e) = asm.finish()? { on_video(store, e)?; }
+    for t in &mut tracks {
+        if let Some(e) = t.asm.finish()? { t.pes(store, e)?; }
+        t.flush(store)?;
+    }
+    let codecs: Vec<u8> = tracks.iter().map(|t| t.codec).collect();
     let lpcm: Vec<bool> = codecs.iter().map(|t| *t == 0x80).collect();
-    let first = video.iter().map(|v| v.0).chain(tracks.iter().flatten().map(|a| a.0)).min().ok_or_else(|| ParseError("flux vide".into()))? as i64;
+    let first = video.iter().map(|v| v.pts).chain(tracks.iter().flat_map(|t| &t.frames).map(|a| a.pts)).min().ok_or_else(|| ParseError("flux vide".into()))? as i64;
     let shift = START_PTS - first;
-    let sh = |p: u64| (p as i64 + shift) as u64;
-    let mut video: Vec<VideoAu> = video.into_iter().map(|(p, d, x)| VideoAu { pts: sh(p), dts: d.map(sh), data: x }).collect();
+    let sh = |p: &mut u64| *p = (*p as i64 + shift) as u64;
+    for v in &mut video {
+        sh(&mut v.pts);
+        if let Some(d) = &mut v.dts { sh(d); }
+    }
     video.sort_by_key(|a| a.dts.unwrap_or(a.pts));
-    let mut tracks: Vec<Vec<AudioFrame>> = tracks.into_iter().map(|t| t.into_iter().map(|(p, x, e)| AudioFrame { pts: sh(p), data: x, ext: e }).collect()).collect();
+    let mut tracks: Vec<Vec<AudioFrame<D>>> = tracks.into_iter().map(|t| t.frames).collect();
+    for a in tracks.iter_mut().flatten() { sh(&mut a.pts); }
     let audio = if tracks.is_empty() { Vec::new() } else { tracks.remove(0) };
     Ok(Encoded { video, audio, extra_audio: tracks, lpcm, codecs, sps: sps.ok_or_else(|| ParseError("aucun SPS".into()))? })
 }
@@ -216,42 +261,47 @@ fn load_source_packets(data: &[u8]) -> PResult<Encoded> {
 /// Entrelace une piste TrueHD lue dans le TS de ffmpeg (`thd` : une unite d'acces par trame, sans coeur) avec son coeur AC-3
 /// encode a part (`core`) : les unites sont jointes a la trame AC-3 qui les porte (voir `truehd::group_of`), en paquets de
 /// `truehd::MAX_PES_BYTES` octets au plus.
-pub fn interleave_truehd(core: Vec<AudioFrame>, thd: Vec<AudioFrame>) -> PResult<Vec<AudioFrame>> {
-    if core.is_empty() || thd.is_empty() { return err("piste TrueHD ou coeur AC-3 vide"); }
+fn interleave_truehd<D: Blob, S: Store<D>>(store: &mut S, core: Vec<AudioFrame<D>>, thd: Vec<AudioFrame<D>>) -> Result<Vec<AudioFrame<D>>> {
+    if core.is_empty() || thd.is_empty() { return Err(ParseError("piste TrueHD ou coeur AC-3 vide".into()).into()); }
     let core_pts: Vec<u64> = core.iter().map(|f| f.pts).collect();
     let au_pts: Vec<u64> = thd.iter().map(|f| f.pts).collect();
     // tolerance : une demi-unite (40 echantillons a 48 kHz = 833 ticks)
     let groups = crate::truehd::group_of(&core_pts, &au_pts, 417);
     let mut out = Vec::with_capacity(core.len());
+    let mut cursor = Cursor::default();
     let mut p = 0;
     for (j, c) in core.into_iter().enumerate() {
-        let mut f = AudioFrame { pts: c.pts, data: c.data, ext: Vec::new() };
+        let (mut pts, mut data, mut ext) = (c.pts, c.data, Vec::new());
         while p < thd.len() && groups[p] == j {
-            let au = &thd[p].ext;
-            if !f.ext.is_empty() && f.ext.len() + au.len() > crate::truehd::MAX_PES_BYTES {
-                let next = AudioFrame { pts: thd[p].pts, data: Vec::new(), ext: Vec::new() };
-                out.push(std::mem::replace(&mut f, next));
+            let au = store.get(&thd[p].ext, &mut cursor)?;
+            if !ext.is_empty() && ext.len() + au.len() > crate::truehd::MAX_PES_BYTES {
+                let full = std::mem::replace(&mut ext, au.to_vec());
+                out.push(AudioFrame { pts, data: std::mem::take(&mut data), ext: store.put(full)? });
+                pts = thd[p].pts;
+            } else {
+                ext.extend_from_slice(au);
             }
-            f.ext.extend_from_slice(au);
             p += 1;
         }
-        out.push(f);
+        out.push(AudioFrame { pts, data, ext: store.put(ext)? });
     }
     Ok(out)
 }
 
 /// Apres `load_encoded` d'un TS dont les pistes sont celles de la video (`is_truehd[k]` : la piste k est du TrueHD recopie) suivies
 /// d'un coeur AC-3 par piste TrueHD, dans l'ordre : joint chaque coeur a sa piste et le retire de la liste.
-pub fn attach_truehd_cores(enc: &mut Encoded, is_truehd: &[bool]) -> PResult<()> {
+pub fn attach_truehd_cores(enc: &mut Encoded, is_truehd: &[bool]) -> Result<()> { attach_cores(&mut Memory, enc, is_truehd) }
+
+fn attach_cores<D: Blob, S: Store<D>>(store: &mut S, enc: &mut Encoded<D>, is_truehd: &[bool]) -> Result<()> {
     let (n, m) = (is_truehd.len(), is_truehd.iter().filter(|b| **b).count());
     if m == 0 { return Ok(()); }
-    let mut all: Vec<Vec<AudioFrame>> = std::iter::once(std::mem::take(&mut enc.audio)).chain(std::mem::take(&mut enc.extra_audio)).collect();
-    if all.len() != n + m { return Err(ParseError(format!("{} pistes audio lues, {} attendues (TrueHD et coeurs AC-3)", all.len(), n + m))); }
+    let mut all: Vec<Vec<AudioFrame<D>>> = std::iter::once(std::mem::take(&mut enc.audio)).chain(std::mem::take(&mut enc.extra_audio)).collect();
+    if all.len() != n + m { return Err(Error::Format(format!("{} pistes audio lues, {} attendues (TrueHD et coeurs AC-3)", all.len(), n + m))); }
     let mut cores = all.split_off(n).into_iter();
     for (k, is) in is_truehd.iter().enumerate() {
         if *is {
             let core = cores.next().unwrap_or_default();
-            all[k] = interleave_truehd(core, std::mem::take(&mut all[k]))?;
+            all[k] = interleave_truehd(store, core, std::mem::take(&mut all[k]))?;
             enc.codecs[k] = crate::truehd::STREAM_TYPE;
         }
     }
@@ -309,7 +359,7 @@ pub struct SubSpec {
 pub const MAX_SUB_TRACKS: usize = 8;
 
 /// Rend et encode les pistes de sous-titres d'un flux encode. Le temps 0 des repliques est la premiere image de la video.
-pub fn encode_sub_tracks(enc: &Encoded, specs: &[SubSpec], renderer: &dyn crate::project::Renderer) -> Result<Vec<PgOut>> {
+pub fn encode_sub_tracks<D>(enc: &Encoded<D>, specs: &[SubSpec], renderer: &dyn crate::project::Renderer) -> Result<Vec<PgOut>> {
     if specs.len() > MAX_SUB_TRACKS {
         return Err(Error::Format(format!("{MAX_SUB_TRACKS} pistes de sous-titres au plus par video")));
     }
@@ -328,7 +378,7 @@ pub fn encode_sub_tracks(enc: &Encoded, specs: &[SubSpec], renderer: &dyn crate:
 }
 
 /// Piste de sous-titres vide (n'affiche rien) pour un flux encode.
-pub fn empty_sub_track(enc: &Encoded, lang: [u8; 3]) -> Result<PgOut> {
+pub fn empty_sub_track<D>(enc: &Encoded<D>, lang: [u8; 3]) -> Result<PgOut> {
     let (w, h, _) = crate::tsclip::parse_sps(&enc.sps).map_err(|e| Error::Format(e.0))?;
     let pts: Vec<u64> = enc.video.iter().map(|v| v.pts).collect();
     let fps = crate::tsclip::frame_rate(&pts).map_err(|e| Error::Format(e.0))?;
@@ -344,24 +394,43 @@ pub fn mux_encoded_subs(enc: &Encoded, lang: [u8; 3], subs: &[PgOut]) -> Result<
 /// Comme `mux_encoded_subs`, avec une langue par piste audio (`audio_langs[k]` pour la piste k ; la derniere sert aux pistes suivantes).
 /// PID audio : 0x1100 + numero de piste.
 pub fn mux_encoded_tracks(enc: &Encoded, audio_langs: &[[u8; 3]], subs: &[PgOut]) -> Result<(Vec<u8>, MuxStats)> {
+    let mut buf = Vec::new();
+    let stats = mux_to(&Memory, enc, audio_langs, subs, &mut buf)?;
+    Ok((buf, stats))
+}
+
+/// Multiplexe dans le fichier `out` (retire en cas d'echec), sans garder le clip en memoire.
+pub fn mux_file<D: Blob, S: Store<D>>(store: &S, enc: &Encoded<D>, audio_langs: &[[u8; 3]], subs: &[PgOut], out: &Path) -> Result<MuxStats> {
+    let write = || -> Result<MuxStats> {
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(out)?);
+        let stats = mux_to(store, enc, audio_langs, subs, &mut w)?;
+        std::io::Write::flush(&mut w)?;
+        Ok(stats)
+    };
+    write().inspect_err(|_| { let _ = std::fs::remove_file(out); })
+}
+
+fn mux_to<D: Blob, S: Store<D>>(store: &S, enc: &Encoded<D>, audio_langs: &[[u8; 3]], subs: &[PgOut], out: &mut dyn std::io::Write) -> Result<MuxStats> {
     let mut streams = vec![PmtStream { stream_type: 0x1B, pid: 0x1011, desc: avc_descriptor(&enc.sps) }];
-    let all: Vec<&Vec<AudioFrame>> = if enc.audio_tracks() == 0 { vec![] } else { std::iter::once(&enc.audio).chain(enc.extra_audio.iter()).collect() };
-    let mut audios: Vec<(u16, &[AudioFrame])> = Vec::new();
+    let all: Vec<&Vec<AudioFrame<D>>> = if enc.audio_tracks() == 0 { vec![] } else { std::iter::once(&enc.audio).chain(enc.extra_audio.iter()).collect() };
+    let mut audios: Vec<(u16, &[AudioFrame<D>])> = Vec::new();
+    let mut cursor = Cursor::default();
     for (k, tr) in all.iter().enumerate() {
         let Some(a0) = tr.first() else { return Err(Error::Format(format!("piste audio {} vide", k + 1))) };
+        let head = store.get(&a0.data, &mut cursor)?;
         let lang = audio_langs.get(k).or(audio_langs.last()).copied().unwrap_or(*b"und");
         let pid = 0x1100 + k as u16;
         let lpcm = enc.lpcm.get(k).copied().unwrap_or(false);
         let codec = enc.codecs.get(k).copied().unwrap_or(if lpcm { crate::lpcm::STREAM_TYPE } else { 0x81 });
         let mut d = if crate::dts::TYPES.contains(&codec) {
-            crate::dts::registration_descriptor(codec, &a0.data)?
+            crate::dts::registration_descriptor(codec, head)?
         } else if codec == crate::truehd::STREAM_TYPE {
-            crate::truehd::registration_descriptor(&a0.data)?
+            crate::truehd::registration_descriptor(head)?
         } else if lpcm {
-            crate::lpcm::registration_descriptor(&a0.data)?
+            crate::lpcm::registration_descriptor(head)?
         } else {
             let mut d = vec![0x05, 0x04, 0x41, 0x43, 0x2d, 0x33];
-            d.extend(ac3_descriptor(&a0.data)?);
+            d.extend(ac3_descriptor(head)?);
             d
         };
         d.extend_from_slice(&[0x0A, 4]);
@@ -379,7 +448,7 @@ pub fn mux_encoded_tracks(enc: &Encoded, audio_langs: &[[u8; 3]], subs: &[PgOut]
         streams.push(PmtStream { stream_type: crate::pgs::PG_STREAM_TYPE, pid, desc: d });
         tracks.push(SubTrack { pid, specs: t.specs.clone() });
     }
-    crate::vmux::mux_film_audios(&enc.video, &audios, &tracks, &streams, &MuxParams::default()).map_err(Error::Format)
+    crate::vmux::mux_streams(store, &enc.video, &audios, &tracks, &streams, &MuxParams::default(), out)
 }
 
 #[derive(Debug, Clone)]
@@ -404,24 +473,48 @@ pub fn make_film_m2ts_tracks(
     tools: &Tools, src: &Path, langs: &[[u8; 3]], tracks: &[crate::audio::AudioTrackCfg], opts: &EncodeOpts, workdir: Option<&Path>,
     progress: &mut dyn FnMut(f64), cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, FilmStats)> {
+    in_memory(workdir, |out| make_film_file(tools, src, langs, tracks, opts, workdir, progress, cancel, out))
+}
+
+/// Contenu d'un clip que `make` ecrit dans un fichier (petits clips, essais).
+fn in_memory(workdir: Option<&Path>, make: impl FnOnce(&Path) -> Result<FilmStats>) -> Result<(Vec<u8>, FilmStats)> {
+    let tmp = TempDir::new(workdir)?;
+    let out = tmp.0.join("clip.m2ts");
+    let stats = make(&out)?;
+    Ok((std::fs::read(&out)?, stats))
+}
+
+/// Lit le TS de ffmpeg `ts` puis le supprime : seul le fichier tampon, a cote, reste sur le disque pendant le multiplexage.
+fn take_ts(ts: &Path) -> Result<(Encoded<Span>, Spool)> {
+    let r = load_file(Source::TsFile(ts), &ts.with_extension("tampon"))?;
+    std::fs::remove_file(ts)?;
+    Ok(r)
+}
+
+/// Comme `make_film_m2ts_tracks`, mais ecrit le clip dans le fichier `out` : la memoire utilisee ne depend pas de la taille du film
+/// (seuls les horodatages et la place des images et trames y sont gardes).
+#[allow(clippy::too_many_arguments)]
+pub fn make_film_file(
+    tools: &Tools, src: &Path, langs: &[[u8; 3]], tracks: &[crate::audio::AudioTrackCfg], opts: &EncodeOpts, workdir: Option<&Path>,
+    progress: &mut dyn FnMut(f64), cancel: &AtomicBool, out: &Path,
+) -> Result<FilmStats> {
     let info = ffmpeg::probe(tools, src)?;
     let tmp = TempDir::new(workdir)?;
     let ts_path = tmp.0.join("enc.ts");
     let (ff_tracks, thd) = with_truehd_cores(tools, src, tracks);
     let target = ffmpeg::encode_to_ts_tracks(tools, src, &ts_path, &info, opts, &ff_tracks, progress, cancel)?;
-    let mut enc = load_encoded(&std::fs::read(&ts_path)?)?;
-    attach_truehd_cores(&mut enc, &thd)?;
-    drop(tmp);
+    let (mut enc, mut store) = take_ts(&ts_path)?;
+    attach_cores(&mut store, &mut enc, &thd)?;
     // encodeur materiel : son flux est verifie (un pilote peut ignorer un reglage sans le dire)
     let hw = opts.uses_hw(target.scan);
     if hw {
-        let r = crate::h264check::check(&enc.video, opts.keyint);
+        let r = crate::h264check::check_in(&store, &enc.video, opts.keyint)?;
         if !r.ok() { return Err(Error::NotCompliant(r.issues.join("; "))); }
     }
     if !tracks.is_empty() && enc.audio_tracks() != tracks.len() {
         return Err(Error::Format(format!("{} pistes audio demandees, {} produites par l'encodage", tracks.len(), enc.audio_tracks())));
     }
-    let (m2ts, mux) = mux_encoded_tracks(&enc, langs, &[])?;
+    let mux = mux_file(&store, &enc, langs, &[], out)?;
     let frames = enc.audio.len() + enc.extra_audio.iter().map(Vec::len).sum::<usize>();
     let cible = if opts.copy_video {
         format!("{} ({})", target.label, crate::i18n::tr("video stream copied"))
@@ -430,33 +523,39 @@ pub fn make_film_m2ts_tracks(
     } else {
         target.label.to_string()
     };
-    Ok((m2ts, FilmStats { cible, images: enc.video.len(), trames_audio: frames, mux }))
+    Ok(FilmStats { cible, images: enc.video.len(), trames_audio: frames, mux })
 }
 
 /// Image fixe -> clip video seul (pas d'audio) de `seconds` secondes au format `size`.
 pub fn make_still_m2ts(
     tools: &Tools, image: &Path, seconds: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, workdir: Option<&Path>, cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, FilmStats)> {
+    in_memory(workdir, |out| make_still_file(tools, image, seconds, size, fps, opts, workdir, cancel, out))
+}
+
+/// Comme `make_still_m2ts`, dans le fichier `out`.
+#[allow(clippy::too_many_arguments)]
+pub fn make_still_file(
+    tools: &Tools, image: &Path, seconds: f64, size: (u32, u32), fps: &str, opts: &EncodeOpts, workdir: Option<&Path>, cancel: &AtomicBool, out: &Path,
+) -> Result<FilmStats> {
     let tmp = TempDir::new(workdir)?;
     let ts_path = tmp.0.join("still.ts");
     ffmpeg::make_still_ts(tools, image, &ts_path, seconds, size, fps, opts, cancel)?;
-    let enc = load_encoded(&std::fs::read(&ts_path)?)?;
-    drop(tmp);
-    let (m2ts, mux) = mux_encoded(&enc, *b"und")?;
-    Ok((m2ts, FilmStats { cible: format!("{}x{} fixe", size.0, size.1), images: enc.video.len(), trames_audio: 0, mux }))
+    let (enc, store) = take_ts(&ts_path)?;
+    let mux = mux_file(&store, &enc, &[*b"und"], &[], out)?;
+    Ok(FilmStats { cible: format!("{}x{} fixe", size.0, size.1), images: enc.video.len(), trames_audio: 0, mux })
 }
 
-/// Fond de menu anime ou sonore -> contenu d'un .m2ts (video, et audio si le fond a du son). Voir `ffmpeg::make_menu_bg_ts`.
+/// Fond de menu anime ou sonore -> fichier .m2ts `out` (video, et audio si le fond a du son). Voir `ffmpeg::make_menu_bg_ts`.
 #[allow(clippy::too_many_arguments)]
-pub fn make_menu_bg_m2ts(
+pub fn make_menu_bg_file(
     tools: &Tools, visual: ffmpeg::BgVisual, layer: Option<&Path>, music: Option<&Path>, seconds: f64, size: (u32, u32), fps: &str, lang: [u8; 3],
-    opts: &EncodeOpts, workdir: Option<&Path>, cancel: &AtomicBool,
-) -> Result<(Vec<u8>, FilmStats)> {
+    opts: &EncodeOpts, workdir: Option<&Path>, cancel: &AtomicBool, out: &Path,
+) -> Result<FilmStats> {
     let tmp = TempDir::new(workdir)?;
     let ts_path = tmp.0.join("fond.ts");
     ffmpeg::make_menu_bg_ts(tools, visual, layer, music, &ts_path, seconds, size, fps, opts, cancel)?;
-    let enc = load_encoded(&std::fs::read(&ts_path)?)?;
-    drop(tmp);
-    let (m2ts, mux) = mux_encoded(&enc, lang)?;
-    Ok((m2ts, FilmStats { cible: format!("{}x{} fond de menu", size.0, size.1), images: enc.video.len(), trames_audio: enc.audio.len(), mux }))
+    let (enc, store) = take_ts(&ts_path)?;
+    let mux = mux_file(&store, &enc, &[lang], &[], out)?;
+    Ok(FilmStats { cible: format!("{}x{} fond de menu", size.0, size.1), images: enc.video.len(), trames_audio: enc.audio.len(), mux })
 }

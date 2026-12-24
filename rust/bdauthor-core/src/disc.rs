@@ -40,6 +40,18 @@ impl DiscWriter {
         Ok(())
     }
 
+    /// Chemin d'un fichier de travail, sur le volume de sortie ; supprime avec la construction s'il n'est pas devenu un clip.
+    pub fn work_path(&self, name: &str) -> PathBuf { self.staging.join(name) }
+
+    /// Ajoute un clip deja ecrit dans un fichier, sans le charger en memoire : deplace s'il vient de `work_path`, copie sinon (cache).
+    pub fn insert_clip(&mut self, rel: String, file: &Path) -> Result<()> {
+        let dst = self.staging.join(&rel);
+        if file.starts_with(&self.staging) { std::fs::rename(file, &dst)?; } else { std::fs::copy(file, &dst)?; }
+        let len = std::fs::metadata(&dst)?.len();
+        self.streams.insert(rel, len);
+        Ok(())
+    }
+
     /// Taille d'un clip deja ajoute.
     pub fn stream_len(&self, rel: &str) -> Option<u64> { self.streams.get(rel).copied() }
 

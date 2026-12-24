@@ -8,7 +8,7 @@ use crate::i18n::tr;
 use crate::trf;
 use crate::ig::Ics;
 use crate::index::IndexBdmv;
-use crate::m2ts::{iter_packets, reassemble, split_segments};
+use crate::m2ts::{reassemble_from, split_segments, Source};
 use crate::mobj::{Command, MovieObjectBdmv};
 use crate::mpls::Mpls;
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,11 +199,14 @@ pub fn check_bdmv(root: &Path) -> Report {
             r.err(trf!("clip {}: {} bytes but the .clpi announces {} packets", num, c.size, clpi.clip_info.num_source_packets));
         }
         if c.size % 6144 != 0 { r.warn(trf!("clip {}: size not a multiple of 6144 bytes", num)); }
-        let data = match std::fs::read(&c.path) { Ok(d) => d, Err(e) => { r.err(trf!("clip {}: read failed ({})", num, e)); continue } };
+        let mut packets = match Source::M2tsFile(&c.path).packets() { Ok(p) => p, Err(e) => { r.err(trf!("clip {}: read failed ({})", num, e)); continue } };
         let mut pids = BTreeSet::new();
-        match iter_packets(&data) {
-            Ok(it) => for p in it { match p { Ok(p) => { pids.insert(p.pid); } Err(e) => { r.err(trf!("clip {}: {}", num, e)); break } } },
-            Err(e) => { r.err(trf!("clip {}: {}", num, e)); continue }
+        loop {
+            match packets.next_packet() {
+                Ok(Some(p)) => { pids.insert(p.pid); }
+                Ok(None) => break,
+                Err(e) => { r.err(trf!("clip {}: {}", num, e)); break }
+            }
         }
         let prog = clpi.program.programs.first();
         let declared: BTreeSet<u16> = prog.map(|p| p.streams.iter().map(|s| s.pid).collect()).unwrap_or_default();
@@ -230,9 +233,8 @@ pub fn check_bdmv(root: &Path) -> Report {
     for num in order.clone() {
         let Some(Some(c)) = clips.get(&num) else { continue };
         let Some(ig_pid) = c.clpi.program.programs.first().and_then(|p| p.streams.iter().find(|s| s.coding_type == 0x91)).map(|s| s.pid) else { continue };
-        let data = std::fs::read(&c.path).unwrap_or_default();
         let mut segs = Vec::new();
-        match reassemble(&data, ig_pid) {
+        match reassemble_from(Source::M2tsFile(&c.path), ig_pid) {
             Ok(pes) => for e in pes { match split_segments(&e.data) { Ok(s) => segs.extend(s), Err(e) => r.err(trf!("menu {}: {}", num, e)) } },
             Err(e) => { r.err(trf!("menu {}: {}", num, e)); continue }
         }
@@ -262,9 +264,8 @@ pub fn check_bdmv(root: &Path) -> Report {
         let Some(Some(c)) = clips.get(&num) else { continue };
         let pgs: Vec<u16> = c.clpi.program.programs.first().map(|p| p.streams.iter().filter(|s| s.coding_type == 0x90).map(|s| s.pid).collect()).unwrap_or_default();
         if pgs.is_empty() { continue }
-        let data = std::fs::read(&c.path).unwrap_or_default();
         for pid in pgs {
-            let pes = match reassemble(&data, pid) {
+            let pes = match reassemble_from(Source::M2tsFile(&c.path), pid) {
                 Ok(p) => p,
                 Err(e) => { r.err(trf!("subtitles {} PID {}: {}", num, format!("{:#x}", pid), e)); continue }
             };

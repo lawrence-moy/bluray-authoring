@@ -5,6 +5,7 @@
 //! niveau, parametres HRD dans le SPS avec un tampon de 30 Mbit au plus et un debit de 40 Mb/s au plus, messages SEI
 //! « buffering period » a chaque image cle et « picture timing » a chaque image, delimiteurs d'unite d'acces, ecart entre
 //! images cles, suites d'images B et debit de pointe sur une seconde.
+use crate::spool::{Blob, Cursor, Memory, Store};
 use crate::i18n::tr;
 use crate::trf;
 
@@ -209,21 +210,26 @@ fn dpb_frames(level: u8, mbs: u32) -> u32 {
 
 /// Verifie un flux : `aus` = unites d'acces dans l'ordre de decodage, avec leur PTS/DTS (90 kHz) ;
 /// `keyint` : ecart maximal voulu entre images cles (images).
-pub fn check(aus: &[crate::vmux::VideoAu], keyint: u32) -> Report {
+pub fn check(aus: &[crate::vmux::VideoAu], keyint: u32) -> Report { check_in(&Memory, aus, keyint).expect("lecture en memoire") }
+
+/// Comme `check`, le contenu des images etant dans `store` (relu image par image) ; erreur : lecture impossible.
+pub fn check_in<D: Blob, S: Store<D>>(store: &S, aus: &[crate::vmux::VideoAu<D>], keyint: u32) -> std::io::Result<Report> {
+    let mut cursor = Cursor::default();
     let mut r = Report { frames: aus.len(), ..Default::default() };
     if aus.is_empty() {
         r.issues.push(tr("no video picture").to_string());
-        return r;
+        return Ok(r);
     }
     let (mut no_aud, mut no_bp, mut no_pt) = (0usize, 0usize, 0usize);
     let (mut since_key, mut b_run) = (None::<usize>, 0usize);
     let mut first_key = true;
     for (k, au) in aus.iter().enumerate() {
-        let nals = crate::tsclip::nal_units(&au.data);
+        let data = store.get(&au.data, &mut cursor)?;
+        let nals = crate::tsclip::nal_units(data);
         if nals.first().map(|n| n.0) != Some(9) { no_aud += 1; }
         let (mut key, mut is_b, mut bp, mut pt) = (false, false, false, false);
         for &(t, off, len) in &nals {
-            let nal = &au.data[off..off + len];
+            let nal = &data[off..off + len];
             match t {
                 7 if r.sps.is_none() => r.sps = parse_sps(nal),
                 6 => {
@@ -255,7 +261,7 @@ pub fn check(aus: &[crate::vmux::VideoAu], keyint: u32) -> Report {
     }
     if let Some(n) = since_key { r.gop_max = r.gop_max.max(n); }
     // debit de pointe : octets decodes sur une seconde glissante (DTS, a defaut PTS)
-    let times: Vec<(u64, u64)> = aus.iter().map(|a| (a.dts.unwrap_or(a.pts), a.data.len() as u64 * 8)).collect();
+    let times: Vec<(u64, u64)> = aus.iter().map(|a| (a.dts.unwrap_or(a.pts), a.data.size() as u64 * 8)).collect();
     let (mut j, mut sum, mut peak) = (0usize, 0u64, 0u64);
     for i in 0..times.len() {
         sum += times[i].1;
@@ -289,5 +295,5 @@ pub fn check(aus: &[crate::vmux::VideoAu], keyint: u32) -> Report {
     if r.gop_max > keyint as usize { is.push(trf!("{} pictures between key pictures ({} at most)", r.gop_max, keyint)); }
     if r.b_run_max > MAX_B_RUN { is.push(trf!("{} B pictures in a row ({} at most)", r.b_run_max, MAX_B_RUN)); }
     if peak > MAX_VIDEO_BPS { is.push(trf!("peak video rate of {} kb/s over one second (40000 at most)", r.peak_kbps)); }
-    r
+    Ok(r)
 }
