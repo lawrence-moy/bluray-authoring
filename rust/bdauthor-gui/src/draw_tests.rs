@@ -101,6 +101,34 @@ fn every_item_kind_has_its_settings() {
     }
 }
 
+/// Reglages de chaque type d'element, sur la jaquette et sur l'etiquette.
+#[test]
+fn every_cover_item_kind_has_its_settings() {
+    use bdauthor_core::cover::{CoverItem, CoverKind, ShapeKind};
+    let of = |kind| CoverItem { kind, ..CoverItem::text("Titre", 5.0, 5.0, 40.0, 20.0, 12.0) };
+    let items = [
+        CoverItem::text("Titre", 5.0, 5.0, 40.0, 20.0, 12.0),
+        CoverItem::image("absente.png", 5.0, 5.0, 40.0, 20.0),
+        CoverItem::video_image(5.0, 5.0, 40.0, 20.0),
+        CoverItem::shape(ShapeKind::Rect, 5.0, 5.0, 40.0, 20.0),
+        CoverItem::shape(ShapeKind::Line, 5.0, 5.0, 40.0, 0.0),
+        of(CoverKind::InfoTable { table: Default::default() }),
+        of(CoverKind::ChapterTable { table: Default::default() }),
+        of(CoverKind::Barcode { code: Default::default() }),
+    ];
+    for page in [0, 1] {
+        for it in &items {
+            let mut a = app();
+            (a.mode, a.cover_page, a.cover_sel) = (Mode::Jaquette, page, Some(0));
+            if page == 0 { a.model.cover.items = vec![it.clone()]; } else { a.model.label.items = vec![it.clone()]; }
+            let place = if it.line_ends().is_some() { tr("Start X") } else { tr("Place on") };
+            assert_shows(&draw(&mut a), &[tr("Name"), tr("Alignment and centering"), place, tr("Fit")]);
+            let shown = if page == 0 { &a.model.cover.items } else { &a.model.label.items };
+            assert!(shown[0] == *it, "dessiner ne change pas l'element");
+        }
+    }
+}
+
 #[test]
 fn videos_are_moved_and_removed() {
     let mut a = app();

@@ -74,7 +74,8 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
    - [x] `layout_central` et `inspector_ui` (647 chacune) : sous-modules d'`editor_ui`. `canvas` : aperçu, gestes et surcouche
      (`View` : page → écran ; `Canvas` : ce qu'il faut à un geste). `inspector` : une fonction par type d'élément ; `Choices` = listes
      lues dans le projet avant de le modifier, `Picks` = demandes traitées après (sélecteurs de fichiers). `tree` : arborescence.
-   - [ ] Éditeur de jaquette (`cover_ui`) : `sheet_central` (593), `cover_item_settings` (468), `items_ui` (298), même découpage.
+   - [x] Éditeur de jaquette (`cover_ui`) : `sheet` (feuille et gestes ; `SheetView` : mm ↔ écran), `item` (une fonction par type
+     d'élément), `layers` (liste des calques, actions appliquées après le dessin).
    - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
    - [ ] Éditeurs de menus et de jaquette : partager l'historique (`editor::History` / `cover::EditHistory`), puis calques et aimantation.
    - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin).
