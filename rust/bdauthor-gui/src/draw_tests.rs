@@ -84,6 +84,23 @@ fn every_window_is_drawn() {
     assert_shows(&draw(&mut a), &[tr("Remove the video?")]);
 }
 
+/// Reglages de chaque type d'element de la palette, dans le menu principal et dans un pop-up.
+#[test]
+fn every_item_kind_has_its_settings() {
+    for menu in [MenuId::Main, MenuId::Popup] {
+        for (k, it) in editor_ui::one_of_each(menu.is_popup()).into_iter().enumerate() {
+            let mut a = app();
+            let mut page = bdauthor_core::editor::starter_popup_page();
+            page.items = vec![it];
+            bdauthor_core::editor::page_set_mut(&mut a.model.designs, menu).push(page);
+            (a.mode, a.menu, a.cur, a.sel_item) = (Mode::MiseEnPage, menu, Some(PageRef(0)), Some(0));
+            let before = a.model.designs.clone();
+            assert_shows(&draw(&mut a), &[tr("Item"), tr("Alignment and centering"), tr("Width"), tr("Fit")]);
+            assert!(a.model.designs == before, "{menu:?} {k} : dessiner ne change pas l'element");
+        }
+    }
+}
+
 #[test]
 fn videos_are_moved_and_removed() {
     let mut a = app();

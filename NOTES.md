@@ -71,7 +71,10 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
      `windows_ui`, `settings_ui`, `project_ui`, `build_ui`, `videos_ui`), code déplacé tel quel (24/12/2026).
    - [x] `draw_tests` : chaque onglet et chaque fenêtre dessinés sans fenêtre système (`egui::Context::run`). Les tests ne lisent ni
      n'écrivent les réglages de l'utilisateur (`Config::path` vaut `None`).
-   - [ ] `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : même découpage.
+   - [x] `layout_central` et `inspector_ui` (647 chacune) : sous-modules d'`editor_ui`. `canvas` : aperçu, gestes et surcouche
+     (`View` : page → écran ; `Canvas` : ce qu'il faut à un geste). `inspector` : une fonction par type d'élément ; `Choices` = listes
+     lues dans le projet avant de le modifier, `Picks` = demandes traitées après (sélecteurs de fichiers). `tree` : arborescence.
+   - [ ] Éditeur de jaquette (`cover_ui`) : `sheet_central` (593), `cover_item_settings` (468), `items_ui` (298), même découpage.
    - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
    - [ ] Éditeurs de menus et de jaquette : partager l'historique (`editor::History` / `cover::EditHistory`), puis calques et aimantation.
    - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin).

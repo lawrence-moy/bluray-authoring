@@ -553,6 +553,7 @@
   "• Arrows: move to the neighboring button (same rule as on the disc)": "• Flèches : passer au bouton voisin (même règle que sur le disque)",
   "• Enter (or click on a button): confirm; the “activated” state shows for a moment": "• Entrée (ou clic sur un bouton) : valider ; l'état « activé » s'affiche un instant",
   "• M (or Home): TOP MENU key, back to the home page": "• M (ou Origine) : touche TOP MENU, retour à la page d'accueil",
+  "• P: POP UP MENU key, opens or closes the pop-up menu during a video": "• P : touche POP UP MENU, ouvre ou ferme le menu pop-up pendant une vidéo",
   "• Esc: stop the simulation": "• Échap : arrêter la simulation",
   "Video playback is simulated by a black screen; at the end, the menu returns where the disc would return.": "Les lectures de vidéo sont simulées par un écran noir ; à la fin, le menu revient là où le disque reviendrait.",
   "Page": "Page",
