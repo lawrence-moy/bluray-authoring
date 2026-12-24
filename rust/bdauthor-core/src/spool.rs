@@ -1,6 +1,7 @@
 //! Contenu des images et trames audio d'un flux, en memoire (petits flux, tests) ou sur le disque (films) : le lecteur (`film`) et le
-//! multiplexeur (`vmux`) ne gardent alors en memoire que les horodatages et la place de chaque morceau. Les images, de loin les plus
-//! grosses, sont relues dans le flux d'origine lui-meme ; seul l'audio, redecoupe en trames, est recopie dans un fichier tampon.
+//! multiplexeur (`vmux`) ne gardent alors en memoire que les horodatages et la place de chaque morceau. Les images et le
+//! TrueHD, de loin les plus gros, sont relus dans le flux d'origine lui-meme ; les autres trames audio sont recopiees dans un fichier
+//! tampon.
 use std::fs::File;
 use crate::m2ts::{parse_packet, Source};
 use std::io::{Error, Read, Result, Seek, SeekFrom, Write};
@@ -15,27 +16,38 @@ impl Blob for Vec<u8> {
     fn size(&self) -> usize { self.len() }
 }
 
-/// Place d'un morceau dans un `Spool` : octet du fichier tampon, ou (`IN_SOURCE`) premier paquet d'une image dans le flux d'origine.
+/// Place d'un morceau dans un `Spool` : octet du fichier tampon, ou (`IN_SOURCE`) endroit du flux d'origine, voir `Place`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Span {
     off: u64,
     len: u32,
 }
 const IN_SOURCE: u64 = 1 << 63;
+
+/// Endroit d'un morceau dans le flux lu : `skip` octets apres le debut du contenu du PES qui commence au paquet `packet`. Le morceau
+/// peut continuer dans les PES suivants du meme PID.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub pid: u16,
+    pub packet: usize,
+    pub skip: usize,
+}
+/// Rangement d'un `Place` dans `Span::off` : rang du PID (7 bits), `skip` (20 bits), paquet (36 bits).
+const SKIP_BITS: u32 = 20;
+const PACKET_BITS: u32 = 36;
+
 impl Blob for Span {
     fn size(&self) -> usize { self.len as usize }
 }
 
-/// Fenetre de lecture d'un fichier tampon. Une fenetre par flux lu : chacun avance dans le fichier a son rythme.
+/// Fenetre de lecture d'un fichier.
 #[derive(Default)]
-pub struct Cursor {
+struct Window {
     buf: Vec<u8>,
     start: u64,
-    /// derniere image relue dans le flux d'origine (en-tete PES compris)
-    pes: Vec<u8>,
 }
 
-impl Cursor {
+impl Window {
     /// Octets `off..off + len` de `f`, qui en a `end` ; la fenetre avance si besoin.
     fn read(&mut self, mut f: &File, off: u64, len: usize, end: u64) -> Result<&[u8]> {
         if off < self.start || off + len as u64 > self.start + self.buf.len() as u64 {
@@ -51,19 +63,62 @@ impl Cursor {
     }
 }
 
-/// Flux d'origine, lu sur place : paquets de `unit` octets, PID de la video.
+/// Position de lecture d'un flux (video ou piste audio) : chacun avance a son rythme, dans le fichier tampon et dans le flux d'origine.
+#[derive(Default)]
+pub struct Cursor {
+    spool: Window,
+    source: Window,
+    /// dernier morceau relu dans le flux d'origine
+    piece: Vec<u8>,
+}
+
+/// Flux d'origine, lu sur place : paquets de `unit` octets, PID rencontres.
 struct Origin {
     file: File,
     size: u64,
     unit: usize,
-    pid: u16,
+    pids: Vec<u16>,
 }
+
+impl Origin {
+    /// Relit dans `c` le morceau de `len` octets range en `off`.
+    fn read<'a>(&self, off: u64, len: usize, c: &'a mut Cursor) -> Result<&'a [u8]> {
+        let mut n = off & ((1 << PACKET_BITS) - 1);
+        let mut skip = (off >> PACKET_BITS) as usize & ((1 << SKIP_BITS) - 1);
+        let pid = self.pids[((off & !IN_SOURCE) >> (PACKET_BITS + SKIP_BITS)) as usize];
+        c.piece.clear();
+        // en-tete du PES en cours, tant qu'il n'est pas complet : 9 octets, puis autant que l'annonce le dernier
+        let mut head: Option<Vec<u8>> = None;
+        while c.piece.len() < len {
+            let raw = c.source.read(&self.file, n * self.unit as u64, self.unit, self.size)?;
+            let p = parse_packet(n as usize, 0, &raw[self.unit - 188..]).map_err(|e| Error::other(e.0))?;
+            n += 1;
+            if p.pid != pid || p.payload.is_empty() { continue; }
+            if p.pusi { head = Some(Vec::new()); }
+            let mut data = p.payload;
+            if let Some(h) = &mut head {
+                h.extend_from_slice(data);
+                if h.len() < 9 || h.len() < 9 + h[8] as usize { continue; }
+                data = &data[data.len() - (h.len() - 9 - h[8] as usize)..];
+                head = None;
+            }
+            let k = skip.min(data.len());
+            skip -= k;
+            data = &data[k..];
+            c.piece.extend_from_slice(&data[..data.len().min(len - c.piece.len())]);
+        }
+        Ok(&c.piece)
+    }
+}
+
 
 /// Range les morceaux et les relit.
 pub trait Store<D: Blob> {
     fn put(&mut self, data: Vec<u8>) -> Result<D>;
-    /// Image dont le PES commence au paquet `first_packet` du flux lu.
-    fn put_picture(&mut self, data: Vec<u8>, _first_packet: usize) -> Result<D> { self.put(data) }
+    /// Morceau qui se trouve aussi dans le flux lu, a l'endroit `at`.
+    fn put_in_place(&mut self, data: Vec<u8>, _at: Place) -> Result<D> { self.put(data) }
+    /// Morceau qui commence a l'octet `skip` du morceau `base` et se poursuit dans ceux qui le suivent dans le flux lu.
+    fn put_from(&mut self, data: Vec<u8>, _base: &D, _skip: usize) -> Result<D> { self.put(data) }
     fn get<'a>(&'a self, d: &'a D, c: &'a mut Cursor) -> Result<&'a [u8]>;
 }
 
@@ -93,11 +148,11 @@ impl Spool {
         Ok(Spool { path: path.to_path_buf(), file: Some(file), written: 0, tail: Vec::new(), origin: None })
     }
 
-    /// Les images du PID `pid` resteront dans le fichier `src`, qui ne doit pas changer tant que ce `Spool` existe.
-    pub fn read_pictures_from(&mut self, src: Source, pid: u16) -> Result<()> {
+    /// Les morceaux donnes avec leur endroit resteront dans le fichier `src`, qui ne doit pas changer tant que ce `Spool` existe.
+    pub fn read_in_place(&mut self, src: Source) -> Result<()> {
         let (path, unit) = match src { Source::M2tsFile(p) => (p, 192), Source::TsFile(p) => (p, 188), _ => return Ok(()) };
         let file = File::open(path)?;
-        self.origin = Some(Origin { size: file.metadata()?.len(), file, unit, pid });
+        self.origin = Some(Origin { size: file.metadata()?.len(), file, unit, pids: Vec::new() });
         Ok(())
     }
 
@@ -105,10 +160,19 @@ impl Spool {
 }
 
 impl Store<Span> for Spool {
-    fn put_picture(&mut self, data: Vec<u8>, first_packet: usize) -> Result<Span> {
-        if self.origin.is_none() { return self.put(data); }
+    fn put_in_place(&mut self, data: Vec<u8>, at: Place) -> Result<Span> {
         let len = u32::try_from(data.len()).map_err(|_| Error::other("morceau trop grand"))?;
-        Ok(Span { off: first_packet as u64 | IN_SOURCE, len })
+        let Some(o) = &mut self.origin else { return self.put(data) };
+        let k = o.pids.iter().position(|p| *p == at.pid).unwrap_or_else(|| { o.pids.push(at.pid); o.pids.len() - 1 });
+        if k >= 128 || at.skip >> SKIP_BITS != 0 || at.packet as u64 >> PACKET_BITS != 0 { return self.put(data); }
+        Ok(Span { off: IN_SOURCE | (k as u64) << (PACKET_BITS + SKIP_BITS) | (at.skip as u64) << PACKET_BITS | at.packet as u64, len })
+    }
+
+    fn put_from(&mut self, data: Vec<u8>, base: &Span, skip: usize) -> Result<Span> {
+        let len = u32::try_from(data.len()).map_err(|_| Error::other("morceau trop grand"))?;
+        let from = (base.off >> PACKET_BITS) as usize & ((1 << SKIP_BITS) - 1);
+        if base.off & IN_SOURCE == 0 || (from + skip) >> SKIP_BITS != 0 { return self.put(data); }
+        Ok(Span { off: base.off + ((skip as u64) << PACKET_BITS), len })
     }
 
     fn put(&mut self, data: Vec<u8>) -> Result<Span> {
@@ -129,27 +193,13 @@ impl Store<Span> for Spool {
     fn get<'a>(&'a self, d: &'a Span, c: &'a mut Cursor) -> Result<&'a [u8]> {
         let len = d.len as usize;
         if d.off & IN_SOURCE != 0 {
-            let o = self.origin.as_ref().ok_or_else(|| Error::other("flux d'origine absent"))?;
-            let mut pes = std::mem::take(&mut c.pes);
-            pes.clear();
-            let mut n = d.off & !IN_SOURCE;
-            // en-tete PES : 9 octets, puis autant que l'annonce le dernier
-            let head = loop {
-                let head = if pes.len() < 9 { usize::MAX } else { 9 + pes[8] as usize };
-                if head != usize::MAX && pes.len() >= head + len { break head; }
-                let raw = c.read(&o.file, n * o.unit as u64, o.unit, o.size)?;
-                let p = parse_packet(n as usize, 0, &raw[o.unit - 188..]).map_err(|e| Error::other(e.0))?;
-                if p.pid == o.pid { pes.extend_from_slice(p.payload); }
-                n += 1;
-            };
-            c.pes = pes;
-            return Ok(&c.pes[head..head + len]);
+            return self.origin.as_ref().ok_or_else(|| Error::other("flux d'origine absent"))?.read(d.off, len, c);
         }
         if d.off >= self.written {
             let a = (d.off - self.written) as usize;
             return self.tail.get(a..a + len).ok_or_else(|| Error::other("morceau hors du fichier tampon"));
         }
-        c.read(self.file(), d.off, len, self.written)
+        c.spool.read(self.file(), d.off, len, self.written)
     }
 }
 

@@ -41,16 +41,17 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
      déplacés dans `BDMV` à la fin ; retirés après une erreur ou une annulation, l'ancien disque reste intact. Pour refaire un
      disque au même endroit, il faut donc la place de l'ancien et du nouveau. À partir du même cache d'encodage, sortie identique à
      l'octet près. Pic mémoire mesuré sur 4 vidéos de 55 Mo : 370 → 203 Mo avec encodage, 284 → 113 Mo depuis le cache.
-   - [x] Lecture, multiplexage, analyse et vérification en flux (23/12/2026). `spool` : les images sont relues dans le flux
-     d'origine, les trames audio dans un fichier tampon ; seuls horodatages et positions restent en mémoire (`film::load_file`, `film::mux_file`, `vmux::mux_streams`).
+   - [x] Lecture, multiplexage, analyse et vérification en flux (23/12/2026). `spool` : les images et le TrueHD sont relus dans le
+     flux d'origine (`spool::Place`), les autres trames audio dans un fichier tampon ; seuls horodatages et positions restent en mémoire (`film::load_file`, `film::mux_file`, `vmux::mux_streams`).
      `m2ts::Source` : lecture par blocs, pour `tsclip::scan_source` (une seule passe, le .clpi est fait à partir du `ClipScan`) et
      `check`. Le cache et `DiscWriter::insert_clip` manipulent des fichiers. Les fonctions « en mémoire » restent pour les petits
      flux et les tests. Sortie identique à l'octet près à l'ancienne version (vidéo copiée avec TrueHD, DTS, AC-3, LPCM,
      sous-titres ; fond vidéo, musique, ouverture ; cache). Pic : 1531 → 53 Mo pour un clip de 344 Mo ; 52 Mo pour 2 h (AC-3).
    - [x] TrueHD recopié (24/12/2026) : unités rangées par trames de 32 (`film::THD_RUN`) au lieu d'une entrée chacune ; 126 → 52 Mo
      pour 15 min (la version précédente montait à 985 Mo pour 2 h).
-   - Place disque : le dossier temporaire du système contient le flux de ffmpeg et l'audio (deux fois pour une piste TrueHD, avant et
-     après l'ajout de son cœur AC-3), soit un peu plus d'une fois la taille de la vidéo ; 358 → 205 Mo pour un clip de 197 Mo.
+   - Place disque : le dossier temporaire du système contient le flux de ffmpeg et une copie de l'audio (sauf le TrueHD, seulement son
+     cœur AC-3), soit un peu plus d'une fois la taille de la vidéo ; 358 → 205 Mo pour un clip de 197 Mo. Essai presque sans
+     vidéo, 15 min de TrueHD : 592 → 357 Mo.
 3. **Découpage du générateur**
    - [ ] `build_project` (928 lignes) : une fonction par étape, déjà numérotées dans les commentaires.
    - [ ] Une description commune des destinations des boutons pour `project`, `editor::sim_buttons` et `coherence`, **avant** d'ajouter

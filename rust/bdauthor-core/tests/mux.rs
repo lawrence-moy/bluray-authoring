@@ -160,6 +160,20 @@ fn fichier_tampon_et_memoire_donnent_le_meme_clip() {
         assert_eq!(sc.num_packets, want.len() / 192);
         assert_eq!(clip_clpi(&sc, &[*b"fra"], 0, None, "0100", &[]), make_clip_clpi(want, *b"fra", 0, None, "0100").unwrap());
     }
+    // chaque morceau relu sur place est celui lu en memoire, sans passer par le fichier tampon pour le TrueHD
+    {
+        use bdauthor_core::spool::{Cursor, Store};
+        let ts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/enc_truehd.ts");
+        for (src, mem) in [(Source::TsFile(&ts), load_encoded(&data("enc_truehd.ts")).unwrap()), (Source::M2tsFile(&thd), load_encoded_m2ts(&std::fs::read(&thd).unwrap()).unwrap())] {
+            let (enc, store) = load_file(src, &spool).unwrap();
+            assert_eq!((enc.video.len(), enc.audio.len()), (mem.video.len(), mem.audio.len()));
+            let mut c = Cursor::default();
+            for (a, b) in enc.video.iter().zip(&mem.video) { assert!(store.get(&a.data, &mut c).unwrap() == b.data); }
+            for (a, b) in enc.audio.iter().zip(&mem.audio) {
+                assert!(store.get(&a.data, &mut c).unwrap() == b.data && store.get(&a.ext, &mut c).unwrap() == b.ext);
+            }
+        }
+    }
     // clip coupe au milieu d'un paquet : refuse, comme en memoire
     let cut = std::fs::read(&out).unwrap();
     std::fs::write(&out, &cut[..cut.len() - 100]).unwrap();
