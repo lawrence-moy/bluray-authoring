@@ -105,12 +105,18 @@ pub fn load_encoded(ts: &[u8]) -> Result<Encoded> { load(Source::Ts(ts), &mut Me
 /// ajouter des sous-titres sans refaire l'encodage.
 pub fn load_encoded_m2ts(m2ts: &[u8]) -> Result<Encoded> { load(Source::M2ts(m2ts), &mut Memory) }
 
-/// Lit un flux en rangeant son contenu dans le fichier tampon `spool` (cree, supprime avec le `Spool` rendu).
+/// Lit un flux sans le garder en memoire : l'audio va dans le fichier tampon `spool` (cree, supprime avec le `Spool` rendu), les
+/// images sont relues dans `src`, qui doit rester en place aussi longtemps.
 pub fn load_file(src: Source, spool: &Path) -> Result<(Encoded<Span>, Spool)> {
     let mut store = Spool::create(spool)?;
+    let (_, _, streams) = parse_psi(src)?;
+    if let Some(s) = streams.iter().find(|s| s.0 == 0x1B) { store.read_pictures_from(src, s.1)?; }
     let enc = load(src, &mut store)?;
     Ok((enc, store))
 }
+
+/// Unites TrueHD par trame lue dans un flux de ffmpeg (environ une trame AC-3).
+const THD_RUN: usize = 32;
 
 /// Une piste audio en cours de lecture.
 struct TrackLoader<D> {
@@ -122,12 +128,14 @@ struct TrackLoader<D> {
     last: Option<AudioFrame>,
     thd_rate: u32,
     thd_anchor: Option<(u64, u64)>,
+    /// unites TrueHD deja dans la derniere trame, et leurs echantillons
+    thd_run: (usize, u64),
 }
 
 impl<D: Blob> TrackLoader<D> {
     fn new(pid: u16, typ: u8) -> Self {
         let codec = if crate::dts::TYPES.contains(&typ) { crate::dts::STREAM_DTS } else { typ };
-        TrackLoader { asm: PesAssembler::new(pid), codec, frames: Vec::new(), last: None, thd_rate: 0, thd_anchor: None }
+        TrackLoader { asm: PesAssembler::new(pid), codec, frames: Vec::new(), last: None, thd_rate: 0, thd_anchor: None, thd_run: (0, 0) }
     }
 
     /// Range la derniere trame.
@@ -180,15 +188,26 @@ impl<D: Blob> TrackLoader<D> {
                     Some(last) if last.ext.len() + e.data.len() <= crate::truehd::MAX_PES_BYTES => last.ext.extend_from_slice(&e.data),
                     _ => self.push(store, pts, Vec::new(), e.data)?,
                 },
-                // flux de ffmpeg : unites TrueHD seules (le coeur AC-3 est encode a part, voir `attach_truehd_cores`) ; chaque
-                // unite est une trame sans coeur, datee d'apres le total d'echantillons depuis le dernier PTS fiable
+                // flux de ffmpeg : unites TrueHD seules (le coeur AC-3 est encode a part, voir `attach_truehd_cores`) ; elles sont
+                // rangees par trames sans coeur de `THD_RUN` unites qui se suivent (il y en a 1200 par seconde), datees d'apres le total d'echantillons depuis le dernier PTS fiable
                 _ => {
                     let units = crate::truehd::units(&e.data, &mut self.thd_rate)?;
                     if units.is_empty() { return Ok(()); }
                     let rate = self.thd_rate;
                     let (p0, mut n) = self.thd_anchor.filter(|&(p0, n)| crate::lpcm::pts_after(p0, n, rate).abs_diff(pts) <= 1440).unwrap_or((pts, 0));
                     for u in units {
-                        self.push(store, crate::lpcm::pts_after(p0, n, rate), Vec::new(), u.data.to_vec())?;
+                        let at = crate::lpcm::pts_after(p0, n, rate);
+                        let (count, samples) = self.thd_run;
+                        match &mut self.last {
+                            Some(l) if count < THD_RUN && crate::lpcm::pts_after(l.pts, samples, rate) == at => {
+                                l.ext.extend_from_slice(u.data);
+                                self.thd_run = (count + 1, samples + u.samples as u64);
+                            }
+                            _ => {
+                                self.push(store, at, Vec::new(), u.data.to_vec())?;
+                                self.thd_run = (1, u.samples as u64);
+                            }
+                        }
                         n += u.samples as u64;
                     }
                     self.thd_anchor = Some((p0, n));
@@ -226,7 +245,7 @@ fn load<D: Blob, S: Store<D>>(src: Source, store: &mut S) -> Result<Encoded<D>> 
         if sps.is_none() {
             if let Some(&(_, off, ln)) = nal_units(&e.data).iter().find(|n| n.0 == 7) { sps = Some(e.data[off..off + ln].to_vec()); }
         }
-        video.push(VideoAu { pts: e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, dts: e.dts, data: store.put(e.data)? });
+        video.push(VideoAu { pts: e.pts.ok_or_else(|| ParseError("PES video sans PTS".into()))?, dts: e.dts, data: store.put_picture(e.data, e.first_packet)? });
         Ok(())
     };
     let mut asm = PesAssembler::new(vpid);
@@ -259,32 +278,35 @@ fn load<D: Blob, S: Store<D>>(src: Source, store: &mut S) -> Result<Encoded<D>> 
 }
 
 /// Entrelace une piste TrueHD lue dans le TS de ffmpeg (`thd` : une unite d'acces par trame, sans coeur) avec son coeur AC-3
-/// encode a part (`core`) : les unites sont jointes a la trame AC-3 qui les porte (voir `truehd::group_of`), en paquets de
+/// encode a part (`core`) : les unites sont jointes a la trame AC-3 qui les porte (la derniere qui commence avant elles), en paquets de
 /// `truehd::MAX_PES_BYTES` octets au plus.
 fn interleave_truehd<D: Blob, S: Store<D>>(store: &mut S, core: Vec<AudioFrame<D>>, thd: Vec<AudioFrame<D>>) -> Result<Vec<AudioFrame<D>>> {
     if core.is_empty() || thd.is_empty() { return Err(ParseError("piste TrueHD ou coeur AC-3 vide".into()).into()); }
-    let core_pts: Vec<u64> = core.iter().map(|f| f.pts).collect();
-    let au_pts: Vec<u64> = thd.iter().map(|f| f.pts).collect();
-    // tolerance : une demi-unite (40 echantillons a 48 kHz = 833 ticks)
-    let groups = crate::truehd::group_of(&core_pts, &au_pts, 417);
-    let mut out = Vec::with_capacity(core.len());
-    let mut cursor = Cursor::default();
-    let mut p = 0;
-    for (j, c) in core.into_iter().enumerate() {
-        let (mut pts, mut data, mut ext) = (c.pts, c.data, Vec::new());
-        while p < thd.len() && groups[p] == j {
-            let au = store.get(&thd[p].ext, &mut cursor)?;
-            if !ext.is_empty() && ext.len() + au.len() > crate::truehd::MAX_PES_BYTES {
-                let full = std::mem::replace(&mut ext, au.to_vec());
-                out.push(AudioFrame { pts, data: std::mem::take(&mut data), ext: store.put(full)? });
-                pts = thd[p].pts;
-            } else {
-                ext.extend_from_slice(au);
+    let (mut out, mut cursor, mut rate) = (Vec::with_capacity(core.len()), Cursor::default(), 0);
+    let mut cores = core.into_iter().peekable();
+    // trame en cours : instant, coeur, unites deja jointes
+    let Some(first) = cores.next() else { return Ok(out) };
+    let (mut pts, mut data, mut ext) = (first.pts, first.data, Vec::new());
+    for run in thd {
+        let bytes = store.get(&run.ext, &mut cursor)?.to_vec();
+        let mut n = 0u64;
+        for u in crate::truehd::units(&bytes, &mut rate)? {
+            let at = crate::lpcm::pts_after(run.pts, n, rate);
+            n += u.samples as u64;
+            // trame suivante des que l'unite y commence, a une demi-unite pres (40 echantillons a 48 kHz = 833 ticks)
+            while let Some(c) = cores.next_if(|c| c.pts <= at + 417) {
+                out.push(AudioFrame { pts, data, ext: store.put(std::mem::take(&mut ext))? });
+                (pts, data) = (c.pts, c.data);
             }
-            p += 1;
+            if !ext.is_empty() && ext.len() + u.data.len() > crate::truehd::MAX_PES_BYTES {
+                out.push(AudioFrame { pts, data: std::mem::take(&mut data), ext: store.put(std::mem::take(&mut ext))? });
+                pts = at;
+            }
+            ext.extend_from_slice(u.data);
         }
-        out.push(AudioFrame { pts, data, ext: store.put(ext)? });
     }
+    out.push(AudioFrame { pts, data, ext: store.put(ext)? });
+    for c in cores { out.push(AudioFrame { pts: c.pts, data: c.data, ext: D::default() }); }
     Ok(out)
 }
 
@@ -484,12 +506,8 @@ fn in_memory(workdir: Option<&Path>, make: impl FnOnce(&Path) -> Result<FilmStat
     Ok((std::fs::read(&out)?, stats))
 }
 
-/// Lit le TS de ffmpeg `ts` puis le supprime : seul le fichier tampon, a cote, reste sur le disque pendant le multiplexage.
-fn take_ts(ts: &Path) -> Result<(Encoded<Span>, Spool)> {
-    let r = load_file(Source::TsFile(ts), &ts.with_extension("tampon"))?;
-    std::fs::remove_file(ts)?;
-    Ok(r)
-}
+/// Lit le TS de ffmpeg `ts`, avec un fichier tampon a cote (a lacher avant de supprimer le dossier).
+fn open_ts(ts: &Path) -> Result<(Encoded<Span>, Spool)> { load_file(Source::TsFile(ts), &ts.with_extension("tampon")) }
 
 /// Comme `make_film_m2ts_tracks`, mais ecrit le clip dans le fichier `out` : la memoire utilisee ne depend pas de la taille du film
 /// (seuls les horodatages et la place des images et trames y sont gardes).
@@ -503,7 +521,7 @@ pub fn make_film_file(
     let ts_path = tmp.0.join("enc.ts");
     let (ff_tracks, thd) = with_truehd_cores(tools, src, tracks);
     let target = ffmpeg::encode_to_ts_tracks(tools, src, &ts_path, &info, opts, &ff_tracks, progress, cancel)?;
-    let (mut enc, mut store) = take_ts(&ts_path)?;
+    let (mut enc, mut store) = open_ts(&ts_path)?;
     attach_cores(&mut store, &mut enc, &thd)?;
     // encodeur materiel : son flux est verifie (un pilote peut ignorer un reglage sans le dire)
     let hw = opts.uses_hw(target.scan);
@@ -541,7 +559,7 @@ pub fn make_still_file(
     let tmp = TempDir::new(workdir)?;
     let ts_path = tmp.0.join("still.ts");
     ffmpeg::make_still_ts(tools, image, &ts_path, seconds, size, fps, opts, cancel)?;
-    let (enc, store) = take_ts(&ts_path)?;
+    let (enc, store) = open_ts(&ts_path)?;
     let mux = mux_file(&store, &enc, &[*b"und"], &[], out)?;
     Ok(FilmStats { cible: format!("{}x{} fixe", size.0, size.1), images: enc.video.len(), trames_audio: 0, mux })
 }
@@ -555,7 +573,35 @@ pub fn make_menu_bg_file(
     let tmp = TempDir::new(workdir)?;
     let ts_path = tmp.0.join("fond.ts");
     ffmpeg::make_menu_bg_ts(tools, visual, layer, music, &ts_path, seconds, size, fps, opts, cancel)?;
-    let (enc, store) = take_ts(&ts_path)?;
+    let (enc, store) = open_ts(&ts_path)?;
     let mux = mux_file(&store, &enc, &[lang], &[], out)?;
     Ok(FilmStats { cible: format!("{}x{} fond de menu", size.0, size.1), images: enc.video.len(), trames_audio: enc.audio.len(), mux })
+}
+
+#[cfg(test)]
+mod truehd_tests {
+    use super::*;
+
+    /// Unites de 10 octets a 48 kHz (75 ticks), la premiere avec la synchro principale ; l'octet 9 porte leur numero.
+    fn run(pts: u64, numbers: std::ops::Range<u8>, sync: bool) -> AudioFrame {
+        let mut ext = Vec::new();
+        for (k, n) in numbers.enumerate() {
+            let s = sync && k == 0;
+            ext.extend([0, 5, 0, 0]);
+            ext.extend(if s { [0xF8, 0x72, 0x6F, 0xBA, 0] } else { [0; 5] });
+            ext.push(n);
+        }
+        AudioFrame { pts, data: Vec::new(), ext }
+    }
+
+    #[test]
+    fn units_go_to_the_core_frame_that_carries_them() {
+        let core = |pts: u64| AudioFrame { pts, data: vec![pts as u8], ext: Vec::new() };
+        // 1000 et 1075 precedent la premiere trame ; 3465 est a moins de 417 ticks de 3880 ; la trame 6760 n'a rien
+        let thd = vec![run(1000, 0..2, true), run(3390, 2..4, false), run(3540, 4..5, false), run(9700, 5..6, false)];
+        let out = interleave_truehd(&mut Memory, [2000, 3880, 6760, 9640, 12520].map(core).to_vec(), thd).unwrap();
+        let got: Vec<(u64, Vec<u8>)> = out.iter().map(|f| (f.pts, f.ext.chunks(10).map(|u| u[9]).collect())).collect();
+        assert_eq!(got, vec![(2000, vec![0, 1, 2]), (3880, vec![3, 4]), (6760, vec![]), (9640, vec![5]), (12520, vec![])]);
+        assert!(out.iter().all(|f| f.data == [f.pts as u8]));
+    }
 }

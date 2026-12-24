@@ -31,7 +31,7 @@ pub fn iter_packets(data: &[u8]) -> PResult<Packets<'_>> {
 }
 
 /// Lit le paquet numero `n` : en-tete de 4 octets (`head`) puis paquet TS de 188 octets.
-fn parse_packet(n: usize, head: u32, ts: &[u8]) -> PResult<TsPacket<'_>> {
+pub(crate) fn parse_packet(n: usize, head: u32, ts: &[u8]) -> PResult<TsPacket<'_>> {
     if ts[0] != 0x47 {
         return err(format!("octet de synchro absent au paquet {n}"));
     }

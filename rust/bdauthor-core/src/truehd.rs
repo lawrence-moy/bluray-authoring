@@ -3,7 +3,7 @@
 //! Sur un Blu-ray, une piste TrueHD (type de flux 0x83) porte deux flux dans le meme PID, en paquets PES distincts reconnus par leur
 //! identifiant d'extension (stream_id 0xFD) : 0x76 pour un coeur AC-3 (lu par tous les lecteurs) et 0x72 pour le TrueHD. Les
 //! sources (MKV) n'ont presque jamais ce coeur : il est encode a part (AC-3 640 kb/s au plus) puis entrelace ici avec les unites
-//! d'acces TrueHD, regroupees par trame AC-3 (voir `group_of`).
+//! d'acces TrueHD, regroupees par trame AC-3 (voir `film::attach_truehd_cores`).
 //!
 //! Non verifie sur un lecteur de salon : le decoupage des unites en paquets (un paquet TrueHD par trame AC-3, coupe a
 //! `MAX_PES_BYTES` octets) et les attributs de clip sont ceux que l'on deduit de la norme et des outils existants.
@@ -54,16 +54,6 @@ pub fn units<'a>(buf: &'a [u8], rate: &mut u32) -> PResult<Vec<Unit<'a>>> {
         i += len;
     }
     Ok(out)
-}
-
-/// Pour chaque unite (instants `au_pts`, croissants), rang de la trame AC-3 (instants `core_pts`, croissants) qui la porte : la
-/// derniere trame qui commence au plus `tolerance` ticks apres l'unite ; les unites qui precedent la premiere trame vont a la premiere.
-pub fn group_of(core_pts: &[u64], au_pts: &[u64], tolerance: u64) -> Vec<usize> {
-    let mut j = 0;
-    au_pts.iter().map(|&p| {
-        while j + 1 < core_pts.len() && core_pts[j + 1] <= p + tolerance { j += 1; }
-        j
-    }).collect()
 }
 
 /// Octet d'attributs Blu-ray (presentation << 4 | frequence) d'apres le coeur AC-3 : le coeur est toujours a 48 kHz.
@@ -117,17 +107,5 @@ mod tests {
         assert!(units(&[0x00, 0x01, 0, 0], &mut rate).is_err());
         assert!(units(&[0, 1], &mut rate).is_err());
         assert!(units(&au(10, Some(3)), &mut 0).is_err());
-    }
-
-    #[test]
-    fn units_are_grouped_by_core_frame() {
-        let core = [1000, 3880, 6760];
-        let au: Vec<u64> = (0..10).map(|k| 1000 + k * 833).collect();
-        // les unites 0..=3 commencent avant 3880 ; la 4e (1000 + 3 * 833 = 3499) est a moins de 417 ticks de la 2e trame
-        let g = group_of(&core, &au, 417);
-        assert_eq!(g, vec![0, 0, 0, 1, 1, 1, 1, 2, 2, 2]);
-        // avant la premiere trame : premiere trame
-        assert_eq!(group_of(&core, &[10, 20_000], 0), vec![0, 2]);
-        assert!(group_of(&[], &[5], 0).iter().all(|g| *g == 0));
     }
 }
