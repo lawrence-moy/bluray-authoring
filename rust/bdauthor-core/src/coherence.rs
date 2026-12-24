@@ -5,7 +5,8 @@
 //! boucles de lancement automatique, boutons injoignables a la telecommande, chapitres, langues, boutons en double.
 //! Les boutons et leurs voisins sont ceux du disque (`editor::sim_buttons`, meme regle que le constructeur).
 use crate::design::{SlotReturn, SubChoice, Target};
-use crate::editor::{sim_buttons, video_title, PageInfo, PageRef, SimAction, SimButton};
+use crate::action::{resolve, ButtonAction, Place as At, Step};
+use crate::editor::{sim_buttons, video_title, PageInfo, PageRef, SimButton};
 use crate::i18n::tr;
 use crate::model::ProjectModel;
 use crate::trf;
@@ -127,19 +128,13 @@ fn videos_list(v: &[usize]) -> String {
 }
 
 /// Effet d'un bouton : ou il mene, et la page affichee a la fin de la lecture qu'il lance.
-fn effect(b: &SimButton, k: usize, np: usize, home: usize, n: usize) -> (Option<Dest>, Option<usize>) {
-    let back = match b.ret { SlotReturn::Origin => k, SlotReturn::Home => home, SlotReturn::Page(q) if q < np => q, SlotReturn::Page(_) => k };
-    let page = |q: usize| (q < np).then_some(Dest::Page(q));
-    match b.action {
-        SimAction::Play(v) | SimAction::PlayFrom(v, _) => ((v < n).then_some(Dest::Video(v)), Some(back)),
-        SimAction::PlayAllVideos => (Some(Dest::PlayAll), Some(k)),
-        SimAction::Prev => (k.checked_sub(1).and_then(page), None),
-        SimAction::Next => (page(k + 1), None),
-        SimAction::Go(t) => match t {
-            Target::Video(v) => ((v < n).then_some(Dest::Video(v)), Some(back)),
-            Target::Main(q) => (page(q), None),
-            Target::Stay(e) | Target::Audio(_, e) => (e.and_then(page), None),
-        },
+fn effect(b: &SimButton, at: &At) -> (Option<Dest>, Option<usize>) {
+    match resolve(b.action, b.ret, at) {
+        Step::Page(q) => (Some(Dest::Page(q)), None),
+        Step::Play { video, back, .. } => (Some(Dest::Video(video)), Some(back.page(at.home))),
+        Step::PlayAll { back } => (Some(Dest::PlayAll), Some(back.page(at.home))),
+        // pop-up : pas encore analyse ici
+        Step::Stay | Step::Missing | Step::Seek(_) | Step::ClosePopup | Step::MainMenu => (None, None),
     }
 }
 
@@ -167,7 +162,7 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
     let home = match m.designs.home { Some(Target::Main(q)) if q < np => q, _ => 0 };
     let style = &m.designs.style;
     let buttons: Vec<Vec<SimButton>> = (0..np).map(|k| sim_buttons(&PageInfo { r: PageRef(k), page: k, pages: np, menu: crate::editor::MenuId::Main }, &m.designs.free[k], style, n)).collect();
-    let effects: Vec<Vec<(Option<Dest>, Option<usize>)>> = buttons.iter().enumerate().map(|(k, bs)| bs.iter().map(|b| effect(b, k, np, home, n)).collect()).collect();
+    let effects: Vec<Vec<(Option<Dest>, Option<usize>)>> = buttons.iter().enumerate().map(|(k, bs)| bs.iter().map(|b| effect(b, &At { popup: false, page: k, pages: np, home, videos: n })).collect()).collect();
     let mut add = |severity: Severity, rule: Rule, place: Place, msg: String| out.push(Finding { severity, rule, place, msg });
 
     // 1. pages accessibles depuis l'accueil
@@ -301,7 +296,7 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
             }
         }
         for b in &buttons[k] {
-            if let SimAction::PlayFrom(v, t) = b.action {
+            if let ButtonAction::PlayFrom(v, t) = b.action {
                 if let Some(dur) = duration(v).filter(|d| *d > 0.0) {
                     if t >= dur {
                         add(Severity::Error, Rule::Chapters, Place::Item(k, b.item), trf!("{} starts at {}, after the end of {} ({}).", item_name(m, k, b.item), mmss(t), video_name(m, v), mmss(dur)));
@@ -321,7 +316,7 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
         for (bi, b) in bs.iter().enumerate() {
             let played: Option<usize> = match effects[k][bi].0 { Some(Dest::Video(v)) => Some(v), _ => None };
             let concerned: Vec<usize> = played.map_or_else(|| (0..n).collect(), |v| vec![v]);
-            if let SimAction::Go(Target::Audio(id, _)) = b.action {
+            if let ButtonAction::Go(Target::Audio(id, _)) = b.action {
                 if m.language(id).is_some() {
                     let missing: Vec<usize> = concerned.iter().copied().filter(|v| !has_audio(*v, id)).collect();
                     // aucune video : deja signale par la validation du projet
@@ -347,9 +342,9 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
             let b = &bs[bi];
             let (d, r) = effects[k][bi];
             let act = match b.action {
-                SimAction::PlayFrom(v, t) => format!("v{v}@{t:.2}|{r:?}"),
-                SimAction::Go(Target::Stay(e)) => format!("s{e:?}"),
-                SimAction::Go(Target::Audio(id, e)) => format!("a{id}|{e:?}"),
+                ButtonAction::PlayFrom(v, t) => format!("v{v}@{t:.2}|{r:?}"),
+                ButtonAction::Go(Target::Stay(e)) => format!("s{e:?}"),
+                ButtonAction::Go(Target::Audio(id, e)) => format!("a{id}|{e:?}"),
                 _ => format!("{d:?}|{r:?}"),
             };
             format!("{act}|{:?}", b.sub)
@@ -357,7 +352,7 @@ pub fn check(m: &ProjectModel, duration: &dyn Fn(usize) -> Option<f64>) -> Repor
         let keys: Vec<String> = (0..bs.len()).map(key).collect();
         let mut done = vec![false; bs.len()];
         for i in 0..bs.len() {
-            if done[i] || effects[k][i].0.is_none() && !matches!(bs[i].action, SimAction::Go(Target::Stay(_) | Target::Audio(..))) { continue; }
+            if done[i] || effects[k][i].0.is_none() && !matches!(bs[i].action, ButtonAction::Go(Target::Stay(_) | Target::Audio(..))) { continue; }
             let same: Vec<usize> = (i + 1..bs.len()).filter(|j| keys[*j] == keys[i]).collect();
             if same.is_empty() { continue; }
             for j in &same { done[*j] = true; }

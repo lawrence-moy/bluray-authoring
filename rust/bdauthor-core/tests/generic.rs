@@ -2,6 +2,7 @@
 mod common;
 use bdauthor_core::convert::{generate_pages, GenVideo};
 use bdauthor_core::design::*;
+use bdauthor_core::action::ButtonAction;
 use bdauthor_core::editor::*;
 use bdauthor_core::model::*;
 use bdauthor_core::style::ButtonStyle;
@@ -111,9 +112,9 @@ fn simulation_of_chapter_thumbnails() {
     let pages = list_pages(&m);
     let b = sim_buttons(&pages[0], &m.designs.free[0], &ButtonStyle::default(), 2);
     assert_eq!(b.len(), 2);
-    assert_eq!(b[0].action, SimAction::PlayFrom(1, 42.0));
+    assert_eq!(b[0].action, ButtonAction::PlayFrom(1, 42.0));
     assert_eq!(b[0].ret, SlotReturn::Origin);
-    assert_eq!(b[1].action, SimAction::Play(0));
+    assert_eq!(b[1].action, ButtonAction::Play(0));
     assert_eq!(b[1].ret, SlotReturn::Home);
 }
 

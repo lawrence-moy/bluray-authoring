@@ -1,4 +1,5 @@
 use bdauthor_core::design::*;
+use bdauthor_core::action::ButtonAction;
 use bdauthor_core::editor::*;
 
 
@@ -95,9 +96,9 @@ fn remote_simulation() {
     d.items.push(Item { x: 1500, y: 60, w: 200, h: 120, kind: Kind::Slot { thumb_h: 100, video: None, link: None, start: None, chapter: None, label: String::new(), thumb_at: None, ret: Default::default() }, look: Default::default(), layer: 0, sub: Default::default(), id: 0, nav: Default::default(), name: String::new(), rot: 0.0 });
     let st = ButtonStyle::default();
     let b = sim_buttons(&info, &d, &st, 4);
-    let acts: Vec<SimAction> = b.iter().map(|x| x.action).collect();
+    let acts: Vec<ButtonAction> = b.iter().map(|x| x.action).collect();
     // 4 vignettes, « Suivant », le texte cliquable ; la vignette sans video n'existe pas
-    assert_eq!(acts, vec![SimAction::Play(0), SimAction::Play(1), SimAction::Play(2), SimAction::Play(3), SimAction::Next, SimAction::Go(Target::Main(1))]);
+    assert_eq!(acts, vec![ButtonAction::Play(0), ButtonAction::Play(1), ButtonAction::Play(2), ButtonAction::Play(3), ButtonAction::Next, ButtonAction::Go(Target::Main(1))]);
     // voisins : meme regle que le disque (bdauthor_core::menu::auto_neighbors)
     let rects: Vec<(i32, i32, i32, i32)> = b.iter().map(|x| x.rect).collect();
     let n = bdauthor_core::menu::auto_neighbors(&rects);
@@ -106,11 +107,11 @@ fn remote_simulation() {
     assert_eq!(b[1].neighbors.2, 0);
     // destination personnalisee d'une vignette ; video inexistante : absente
     if let Kind::Slot { link, .. } = &mut d.items[1].kind { *link = Some(Target::Main(1)); }
-    assert_eq!(sim_buttons(&info, &d, &st, 4)[0].action, SimAction::Go(Target::Main(1)));
+    assert_eq!(sim_buttons(&info, &d, &st, 4)[0].action, ButtonAction::Go(Target::Main(1)));
     assert_eq!(sim_buttons(&info, &d, &st, 2).len(), 4);
     // « Suivant » absent de la derniere page
     let last = PageInfo { r: PageRef(1), page: 1, pages: 2, menu: bdauthor_core::editor::MenuId::Main };
-    assert!(!sim_buttons(&last, &d, &st, 4).iter().any(|x| x.action == SimAction::Next));
+    assert!(!sim_buttons(&last, &d, &st, 4).iter().any(|x| x.action == ButtonAction::Next));
     // pages visees
     let pages = vec![info.clone(), last.clone()];
     assert_eq!(page_of_target(&pages, Target::Main(1)), Some(PageRef(1)));

@@ -1,6 +1,7 @@
 //! Logique de l'editeur de mise en page, independante de l'interface : liste des pages, selection a la souris,
 //! deplacement et redimensionnement avec aimantation, reprise d'un decor sur d'autres pages.
 use crate::trf;
+use crate::action::{button_action, slot_return, ButtonAction, Place};
 use crate::design::{Designs, Item, Kind, Layer, NavAction, PageDesign, Popup, Target, PLANE};
 use crate::model::ProjectModel;
 use std::collections::HashMap;
@@ -647,28 +648,12 @@ impl History {
 }
 
 // ------------------------------------------------------------------ simulation de la telecommande
-/// Effet de la validation d'un bouton dans la simulation.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SimAction {
-    /// Ouvre une page du menu.
-    Go(Target),
-    /// Lit une video depuis le debut.
-    Play(usize),
-    /// Lit une video depuis un instant (vignette de chapitre d'une page generique) : (video, secondes).
-    PlayFrom(usize, f64),
-    /// Lit toutes les videos a la suite (« Tout lire » du menu principal), puis revient a l'accueil.
-    PlayAllVideos,
-    /// Page precedente / suivante.
-    Prev,
-    Next,
-}
-
 /// Un bouton de la page tel qu'il sera sur le disque : element de la mise en page, cadre (plan 1920), effet, voisins.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimButton {
     pub item: usize,
     pub rect: (i32, i32, i32, i32),
-    pub action: SimAction,
+    pub action: ButtonAction,
     /// Page affichee a la fin de la lecture lancee par ce bouton (vignettes des pages generiques).
     pub ret: crate::design::SlotReturn,
     /// Sous-titres regles par le bouton.
@@ -680,35 +665,16 @@ pub struct SimButton {
 /// Boutons d'une page dans l'ordre du disque (le premier est selectionne a l'ouverture), avec la meme regle de voisinage que le
 /// constructeur.
 pub fn sim_buttons(info: &PageInfo, design: &PageDesign, style: &crate::style::ButtonStyle, n_videos: usize) -> Vec<SimButton> {
+    // l'accueil ne change pas ce qui est un bouton (il ne sert qu'a suivre les destinations)
+    let at = Place { popup: info.menu.is_popup(), page: info.page, pages: info.pages, home: 0, videos: n_videos };
     let mut out: Vec<SimButton> = Vec::new();
     for (idx, it) in design.items.iter().enumerate() {
-        let mut ret = crate::design::SlotReturn::Origin;
-        let action = match &it.kind {
-            Kind::Slot { video, link, start, ret: r, .. } => {
-                ret = *r;
-                // vignette sans video valide : absente du disque
-                match (video.filter(|v| *v < n_videos), link) {
-                    (None, _) => None,
-                    (Some(_), Some(t)) => Some(SimAction::Go(*t)),
-                    (Some(v), None) => Some(match start { Some(t) => SimAction::PlayFrom(v, *t), None => SimAction::Play(v) }),
-                }
-            }
-            Kind::Nav { action, target, .. } if crate::design::nav_applicable(*action, info.page, info.pages) => match action {
-                NavAction::Prev => Some(SimAction::Prev),
-                NavAction::Next => Some(SimAction::Next),
-                NavAction::PlayAll => Some(SimAction::PlayAllVideos),
-                NavAction::Goto => target.map(SimAction::Go),
-                // boutons du menu pop-up : sans effet sur une page du menu principal (non generes)
-                NavAction::Close | NavAction::MainMenu => None,
-            },
-            _ => it.link().map(SimAction::Go),
-        };
-        let Some(action) = action else { continue };
+        let Some(action) = button_action(it, &at) else { continue };
         let st = it.look.style.as_ref().unwrap_or(style);
         let (mx, my) = st.margins(it.w, it.h);
         // bouton tourne : comme sur le disque, le rectangle qui englobe ses images tournees (halo compris)
         let rect = crate::rotate::bbox_i((it.x - mx, it.y - my, it.w + 2 * mx, it.h + 2 * my), it.angle());
-        out.push(SimButton { item: idx, rect, action, ret, sub: it.sub, neighbors: (0, 0, 0, 0) });
+        out.push(SimButton { item: idx, rect, action, ret: slot_return(it), sub: it.sub, neighbors: (0, 0, 0, 0) });
     }
     let rects: Vec<(i32, i32, i32, i32)> = out.iter().map(|b| b.rect).collect();
     for (b, n) in out.iter_mut().zip(crate::menu::auto_neighbors(&rects)) {

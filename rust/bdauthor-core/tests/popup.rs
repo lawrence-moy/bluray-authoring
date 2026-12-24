@@ -234,6 +234,23 @@ fn popup_pages_are_edited_apart_from_the_main_menu() {
     assert_eq!(d.free, main_before);
 }
 
+/// L'editeur (fleches, liste des boutons) voit les memes boutons que le disque : vignettes de la video en cours, « Fermer », « Menu ».
+#[test]
+fn popup_buttons_are_those_of_the_disc() {
+    use bdauthor_core::action::ButtonAction as A;
+    use bdauthor_core::design::Target;
+    use bdauthor_core::editor::{list_menu_pages, sim_buttons, MenuId};
+    let v = json::parse(PROJECT).unwrap();
+    let mut m = bdauthor_core::model::ProjectModel::default();
+    m.designs = Designs::from_value(v.get("layout").unwrap()).unwrap();
+    let acts: Vec<Vec<A>> = list_menu_pages(&m, MenuId::Popup).iter()
+        .map(|i| sim_buttons(i, i.design(&m.designs).unwrap(), &ButtonStyle::default(), 2).iter().map(|b| b.action).collect()).collect();
+    assert_eq!(acts, vec![
+        vec![A::Seek(Some(1)), A::Seek(Some(2)), A::Seek(Some(3)), A::Seek(Some(4)), A::Next, A::Close],
+        vec![A::MainMenu, A::Go(Target::Main(0))],
+    ]);
+}
+
 #[test]
 fn a_video_can_have_its_own_popup() {
     use bdauthor_core::editor::{customize_popup, page_set, page_set_mut, MenuId};

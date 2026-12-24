@@ -2,8 +2,9 @@
 //! Entree pour valider (etat « active » visible un instant), puis ouverture de la page visee ou lecture simulee de la video.
 use crate::i18n::{tr, trf};
 use crate::App;
+use bdauthor_core::action::{resolve, Back, ButtonAction, Place, Step};
 use bdauthor_core::design::{SlotReturn, SubChoice, Target};
-use bdauthor_core::editor::{page_of_target, sim_buttons, video_title, PageInfo, PageRef, SimAction, SimButton};
+use bdauthor_core::editor::{page_of_target, sim_buttons, video_title, PageInfo, PageRef, SimButton};
 use eframe::egui::{self, Color32, Key, Rect};
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ impl App {
     }
 
     /// Execute l'action d'un bouton valide.
-    fn sim_do(&mut self, info: &PageInfo, a: SimAction, ret: SlotReturn, sub: SubChoice) {
+    fn sim_do(&mut self, info: &PageInfo, a: ButtonAction, ret: SlotReturn, sub: SubChoice) {
         let pages = self.pages();
         // sous-titres reglés par le bouton, rappeles dans le texte de la lecture simulee
         let sub_txt = |v: usize| -> String {
@@ -62,50 +63,47 @@ impl App {
                 }
             }
         };
-        // a la fin d'une video : retour choisi par la vignette (page d'origine par defaut)
-        let back = match ret {
-            SlotReturn::Origin => Some(info.r),
-            SlotReturn::Home => self.home_page(),
-            SlotReturn::Page(p) => page_of_target(&pages, Target::Main(p)).or(Some(info.r)),
-        };
-        let back_of = |_v: usize| back;
-        let mut play: Option<(String, Option<PageRef>)> = None;
-        let mut go: Option<PageRef> = None;
+        // reglage : ce qui change est rappele, puis la page de sortie s'il y en a une
         match a {
-            SimAction::Play(v) | SimAction::Go(Target::Video(v)) => {
-                play = Some((trf!("Playing “{}”{}", video_title(&self.model, v), sub_txt(v)), back_of(v)));
-            }
-            SimAction::PlayFrom(v, t) => {
-                let s = t.round().max(0.0) as i64;
-                play = Some((trf!("Playing “{}” from {}:{}{}", video_title(&self.model, v), s / 60, format!("{:02}", s % 60), sub_txt(v)), back_of(v)));
-            }
-            SimAction::PlayAllVideos => {
-                // le disque revient a la page d'ou « Tout lire » a ete lance
-                play = Some((tr("Playing all videos in a row").to_string(), Some(info.r)));
-            }
-            SimAction::Go(Target::Stay(exit)) => {
-                // reglage des sous-titres, puis la page de sortie s'il y en a une
+            ButtonAction::Go(Target::Stay(_)) => {
                 self.notice = match sub {
                     SubChoice::Keep => tr("Simulation: this button does nothing.").to_string(),
                     SubChoice::Off => tr("Simulation: subtitles hidden.").to_string(),
                     SubChoice::Lang(id) => trf!("Simulation: subtitles set to “{}”.", self.model.language_name(id)),
                 };
                 self.edit_gen += 1;
-                match exit.and_then(|q| page_of_target(&pages, Target::Main(q))) { Some(r) => go = Some(r), None => return }
             }
-            SimAction::Go(Target::Audio(id, exit)) => {
-                // aucune navigation : seule la langue audio change (pour les videos lues ensuite)
+            ButtonAction::Go(Target::Audio(id, _)) => {
+                // seule la langue audio change (pour les videos lues ensuite)
                 let name = self.model.language_name(id);
                 let has = self.model.videos.iter().any(|v| v.audio.iter().any(|t| t.lang_id == id));
                 self.notice = if has { trf!("Simulation: audio language set to “{}”.", name) } else { trf!("Simulation: no video has audio in “{}”: nothing changes.", name) };
                 self.edit_gen += 1;
-                match exit.and_then(|q| page_of_target(&pages, Target::Main(q))) { Some(r) => go = Some(r), None => return }
             }
-            SimAction::Go(t) => go = page_of_target(&pages, t),
-            SimAction::Prev | SimAction::Next => {
-                let d = if a == SimAction::Next { 1 } else { -1 };
-                go = (info.page as i64 + d >= 0).then(|| page_of_target(&pages, Target::Main((info.page as i64 + d) as usize))).flatten();
+            _ => {}
+        }
+        let page_ref = |q: usize| page_of_target(&pages, Target::Main(q));
+        let back_ref = |b: Back| match b { Back::Home => self.home_page(), Back::Page(q) => page_ref(q) };
+        let mut play: Option<(String, Option<PageRef>)> = None;
+        let mut go: Option<PageRef> = None;
+        let at = Place { popup: false, page: info.page, pages: info.pages, home: self.home_page().map_or(0, |h| h.0), videos: self.model.videos.len() };
+        match resolve(a, ret, &at) {
+            Step::Play { video: v, start, back } => {
+                let title = video_title(&self.model, v);
+                let what = match start {
+                    None => trf!("Playing “{}”{}", title, sub_txt(v)),
+                    Some(t) => {
+                        let s = t.round().max(0.0) as i64;
+                        trf!("Playing “{}” from {}:{}{}", title, s / 60, format!("{:02}", s % 60), sub_txt(v))
+                    }
+                };
+                play = Some((what, back_ref(back)));
             }
+            Step::PlayAll { back } => play = Some((tr("Playing all videos in a row").to_string(), back_ref(back))),
+            Step::Page(q) => go = page_ref(q),
+            // le menu pop-up n'est pas encore simule
+            Step::Stay | Step::Seek(_) | Step::ClosePopup | Step::MainMenu => return,
+            Step::Missing => {}
         }
         if let Some(p) = play {
             if let Some(s) = self.sim.as_mut() { s.playing = Some(p); }

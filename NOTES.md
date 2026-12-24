@@ -52,10 +52,15 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
    - Place disque : le dossier temporaire du système contient le flux de ffmpeg et une copie de l'audio (sauf le TrueHD, seulement son
      cœur AC-3), soit un peu plus d'une fois la taille de la vidéo ; 358 → 205 Mo pour un clip de 197 Mo. Essai presque sans
      vidéo, 15 min de TrueHD : 592 → 357 Mo.
-3. **Découpage du générateur**
-   - [ ] `build_project` (928 lignes) : une fonction par étape, déjà numérotées dans les commentaires.
-   - [ ] Une description commune des destinations des boutons pour `project`, `editor::sim_buttons` et `coherence`, **avant** d'ajouter
-     le pop-up au vérificateur et au simulateur.
+3. **Découpage du générateur** (fait le 24/12/2026, disques identiques à l'octet près)
+   - [x] `build_project` (928 lignes) ne fait plus qu'enchaîner les étapes (46 lignes) ; chacune est dans un module de
+     `project/` : `settings` (projet JSON, langues, pistes), `videos` (copie, débit, cache, encodage), `buttons` (images des boutons),
+     `background` (clips de fond), `pages` (numéros de titre, pages du menu, pop-up), `navigation` (playlists, objets, sons).
+   - [x] Module `action` : seule description de ce que fait un bouton. `button_action` dit ce qu'il demande (`None` : absent du
+     disque), `resolve` où cela mène (`Step`). Le constructeur en tire les commandes, la simulation et le vérificateur leurs
+     effets. Les cas propres au pop-up (`Seek`, `ClosePopup`, `MainMenu`) y sont déjà ; `coherence::effect` et `sim_do` les
+     ignorent encore (groupe 4). Dans l'éditeur, les vignettes, « Fermer » et « Menu principal » d'un pop-up sont désormais
+     proposés pour les flèches choisies à la main.
 4. **Pop-up** dans le vérificateur puis le simulateur (voir la section suivante).
 5. **Interface**, petit à petit, quand on y touche
    - [ ] `App::update` (890 lignes), `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : une fonction par
