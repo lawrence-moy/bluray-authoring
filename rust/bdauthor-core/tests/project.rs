@@ -1085,14 +1085,16 @@ fn unavailable_hardware_encoder_falls_back_to_x264() {
           "-preset", "ultrafast", "-c:a", "aac", "-shortest", dir.join("b.mp4").to_str().unwrap()]);
     std::fs::write(dir.join("projet.json"), r##"{ "title": "Materiel", "language": "fra", "videos": [ {"file": "a.mp4"}, {"file": "b.mp4"} ],
       "encoding": {"preset": "ultrafast"}, "menu": {"background_seconds": 2} }"##).unwrap();
-    // Quick Sync choisi, absent ici : la premiere video repasse par x264, la seconde y va directement
-    bdauthor_core::hwenc::set_video_encoder(bdauthor_core::hwenc::VideoEncoder::Qsv, false);
+    let Some(hw) = common::missing_hardware(&tools) else { eprintln!("tous les encodeurs materiels marchent ici : test ignore"); return };
+    let name = bdauthor_core::i18n::tr(hw.label());
+    // encodeur materiel choisi, absent ici : la premiere video repasse par x264, la seconde y va directement
+    bdauthor_core::hwenc::set_video_encoder(hw, false);
     let (info, logs) = build_in(&tools, &dir, "out");
     bdauthor_core::hwenc::set_video_encoder(bdauthor_core::hwenc::VideoEncoder::X264, false);
     assert!(info.report.ok(), "{}", info.report.render());
-    assert!(logs.iter().any(|l| l.contains("Intel Quick Sync")), "{logs:?}");
-    assert_eq!(logs.iter().filter(|l| l.contains("x264") && l.contains("Quick Sync") && l.contains("ffmpeg")).count(), 1, "{logs:?}");
+    assert!(logs.iter().any(|l| l.contains(name)), "{logs:?}");
+    assert_eq!(logs.iter().filter(|l| l.contains("x264") && l.contains(name) && l.contains("ffmpeg")).count(), 1, "{logs:?}");
     // aucun clip ne porte la mention de l'encodeur materiel
-    assert!(!logs.iter().any(|l| l.contains("(Intel Quick Sync)")), "{logs:?}");
+    assert!(!logs.iter().any(|l| l.contains(&format!("({name})"))), "{logs:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

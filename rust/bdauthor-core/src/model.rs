@@ -509,6 +509,38 @@ impl ProjectModel {
         }
     }
 
+    /// Problemes d'un element, qu'il soit sur une page du menu ou d'un pop-up : langues choisies et images de son animation.
+    fn item_problems(&self, it: &crate::design::Item, abs: &dyn Fn(&str) -> std::path::PathBuf) -> Vec<String> {
+        use crate::design::{Kind, NavAction, Target};
+        let mut p: Vec<String> = Vec::new();
+        // reglage de la langue audio : au moins une video doit avoir de l'audio dans cette langue
+        let audio_target = match &it.kind { Kind::Nav { action: NavAction::Goto, target, .. } => *target, _ => it.link() };
+        if let Some(Target::Audio(id, _)) = audio_target {
+            if self.language(id).is_some() && self.videos.iter().all(|ve| ve.audio.iter().all(|t| t.lang_id != id)) {
+                p.push(trf!("Clickable item: no video has an audio track in “{}” (the click will change nothing).", self.language_name(id)));
+            }
+        }
+        // animation de l'etat selectionne : image normale requise, fichiers presents
+        let sk = &it.look.skin;
+        if !sk.sel_frames.is_empty() && it.is_button() && !matches!(it.kind, Kind::Slot { .. }) && !sk.has_normal() {
+            p.push(tr("Item animation: also choose a “normal” image (otherwise the animation is ignored).").into());
+        }
+        if it.is_button() && !matches!(it.kind, Kind::Slot { .. }) {
+            for f in sk.sel_frames.iter().chain(sk.normal_frames.iter()).filter(|f| !abs(f).is_file()) { p.push(trf!("Item animation: image not found ({}).", f)); }
+        }
+        match it.sub {
+            crate::design::SubChoice::Lang(id) => {
+                if self.language(id).is_none() {
+                    p.push(tr("Clickable item: the chosen subtitle language no longer exists.").into());
+                } else if self.videos.iter().all(|ve| ve.subs.iter().all(|t| t.lang_id != id)) {
+                    p.push(trf!("Clickable item: no video has subtitles in “{}”.", self.language_name(id)));
+                }
+            }
+            _ => {}
+        }
+        p
+    }
+
     /// Problemes bloquants ou suspects (chemins relatifs resolus depuis `base`, le dossier du fichier de projet).
     pub fn validate(&self, base: &Path) -> Vec<String> {
         let mut p = Vec::new();
@@ -575,32 +607,21 @@ impl ProjectModel {
                     }
                     let bad_link = match it.link() { Some(Target::Main(q)) => q >= total, Some(Target::Video(v)) => v >= self.videos.len(), Some(Target::Audio(id, e)) => self.language(id).is_none() || e.map_or(false, |q| q >= total), Some(Target::Stay(e)) => e.map_or(false, |q| q >= total), None => false };
                     if bad_link { p.push(tr("Clickable item: invalid destination.").into()); }
-                    // reglage de la langue audio : au moins une video doit avoir de l'audio dans cette langue
-                    let audio_target = match &it.kind { Kind::Nav { action: NavAction::Goto, target, .. } => *target, _ => it.link() };
-                    if let Some(Target::Audio(id, _)) = audio_target {
-                        if self.language(id).is_some() && self.videos.iter().all(|ve| ve.audio.iter().all(|t| t.lang_id != id)) {
-                            p.push(trf!("Clickable item: no video has an audio track in “{}” (the click will change nothing).", self.language_name(id)));
-                        }
-                    }
                     if it.fixed_video().map_or(false, |v| v >= self.videos.len()) { p.push(tr("Thumbnail: the chosen video does not exist.").into()); }
-                    // animation de l'etat selectionne : image normale requise, fichiers presents
-                    let sk = &it.look.skin;
-                    if !sk.sel_frames.is_empty() && it.is_button() && !matches!(it.kind, Kind::Slot { .. }) && !sk.has_normal() {
-                        p.push(tr("Item animation: also choose a “normal” image (otherwise the animation is ignored).").into());
-                    }
-                    if it.is_button() && !matches!(it.kind, Kind::Slot { .. }) {
-                        for f in sk.sel_frames.iter().chain(sk.normal_frames.iter()).filter(|f| !abs(f).is_file()) { p.push(trf!("Item animation: image not found ({}).", f)); }
-                    }
-                    match it.sub {
-                        crate::design::SubChoice::Lang(id) => {
-                            if self.language(id).is_none() {
-                                p.push(tr("Clickable item: the chosen subtitle language no longer exists.").into());
-                            } else if self.videos.iter().all(|ve| ve.subs.iter().all(|t| t.lang_id != id)) {
-                                p.push(trf!("Clickable item: no video has subtitles in “{}”.", self.language_name(id)));
-                            }
-                        }
-                        _ => {}
-                    }
+                    p.extend(self.item_problems(it, &abs));
+                }
+            }
+        }
+        // menus pop-up qui servent a une video au moins (les autres n'iront pas sur le disque)
+        let popups = self.designs.popups_in_use(self.videos.len());
+        p.extend(crate::project::popup_errors(&self.designs, self.videos.len()));
+        for (video, popup) in &popups {
+            for (k, pg) in popup.pages.iter().enumerate() {
+                for it in &pg.items {
+                    let target = match &it.kind { crate::design::Kind::Nav { action: crate::design::NavAction::Goto, target, .. } => *target, _ => it.link() };
+                    let no_language = matches!(target, Some(crate::design::Target::Audio(id, _)) if self.language(id).is_none());
+                    let lost = no_language.then(|| tr("Clickable item: invalid destination.").to_string());
+                    for m in lost.into_iter().chain(self.item_problems(it, &abs)) { p.push(crate::project::popup_message(*video, k, &m)); }
                 }
             }
         }
@@ -618,7 +639,7 @@ impl ProjectModel {
             check(&st.sound_select);
             check(&st.sound_activate);
             let d = &self.designs;
-            for pg in d.free.iter() {
+            for pg in d.free.iter().chain(popups.iter().flat_map(|(_, x)| x.pages.iter())) {
                 for it in &pg.items {
                     if let Some(s) = &it.look.sounds { check(&s.select); check(&s.activate); }
                 }

@@ -42,7 +42,49 @@ enum Msg {
     /// avancement de l'encodage ffmpeg en cours
     Detail(bdauthor_core::ffmpeg::FfmpegProgress),
     /// (succes, resume)
-    Done(Result<(bool, String), String>),
+    Done(Result<(bool, String), BuildError>),
+}
+
+/// Pourquoi la construction n'a pas abouti.
+enum BuildError {
+    Cancelled,
+    Failed(String),
+}
+impl From<bdauthor_core::ffmpeg::Error> for BuildError {
+    fn from(e: bdauthor_core::ffmpeg::Error) -> Self {
+        match e { bdauthor_core::ffmpeg::Error::Cancelled => BuildError::Cancelled, e => BuildError::Failed(e.to_string()) }
+    }
+}
+impl BuildError {
+    fn message(&self) -> String {
+        match self { BuildError::Cancelled => tr("Build cancelled.").to_string(), BuildError::Failed(e) => trf!("Failed: {}", e) }
+    }
+}
+
+/// Lance le travail du fil de construction ; un plantage (panique) devient un echec ordinaire, avec son message.
+fn run_caught<T>(work: impl FnOnce() -> Result<T, BuildError>) -> Result<T, BuildError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|p| {
+        let why = p.downcast_ref::<String>().map(String::as_str).or(p.downcast_ref::<&str>().copied()).unwrap_or("?");
+        Err(BuildError::Failed(trf!("internal error: {}", why)))
+    })
+}
+
+/// Messages en attente. Si le fil s'est arrete sans rendre de resultat, un echec est ajoute : l'interface ne reste pas « en cours ».
+fn pending(rx: &Receiver<Msg>) -> Vec<Msg> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(m) => out.push(m),
+            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if !out.iter().any(|m| matches!(m, Msg::Done(_))) {
+                    out.push(Msg::Done(Err(BuildError::Failed(tr("the build stopped unexpectedly").to_string()))));
+                }
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Couleurs par defaut de l'editeur de jaquette : fond gris moyen (la feuille, souvent sombre, s'en detache), reperes blancs
@@ -817,13 +859,13 @@ impl App {
             };
             // une seule barre pour tout : disque puis image ISO (l'image et sa verification : les derniers 8 %)
             let stage = std::cell::Cell::new((0.0_f64, if iso_path.is_some() { 0.92 } else { 1.0 }));
-            let run = || -> Result<(bool, String), String> {
-                let tools = Tools::locate().map_err(|e| e.to_string())?;
-                let renderer = FontRenderer::new()?;
+            let run = || -> Result<(bool, String), BuildError> {
+                let tools = Tools::locate()?;
+                let renderer = FontRenderer::new().map_err(BuildError::Failed)?;
                 let mut log = |m: &str| send(Msg::Log(m.to_string()));
                 let mut prog = |f: f64| { let (a, b) = stage.get(); send(Msg::Progress(a + b * f)) };
                 let mut env = BuildEnv { tools: &tools, renderer: &renderer, cancel: &cancel, log: &mut log, progress: &mut prog };
-                let built = build_project(&project, &out, &mut env).map_err(|e| e.to_string());
+                let built = build_project(&project, &out, &mut env);
                 // image seule : le dossier de construction temporaire ne doit pas rester apres un echec
                 if built.is_err() && iso_cfg.keep == IsoKeep::Iso { let _ = std::fs::remove_dir_all(&out); }
                 let info = built?;
@@ -831,9 +873,9 @@ impl App {
                 if iso_cfg.keep != IsoKeep::Iso { s += &trf!("Disc written to {}\n", out.display()); }
                 if let Some(iso) = &iso_path {
                     stage.set((0.92, 0.08));
-                    let r = finish_build(&out, iso, &iso_cfg, &title, &cancel, env.log, env.progress).map_err(|e| e.to_string());
+                    let r = finish_build(&out, iso, &iso_cfg, &title, &cancel, env.log, env.progress).map_err(BuildError::from);
                     if r.is_err() && iso_cfg.keep == IsoKeep::Iso { let _ = std::fs::remove_dir_all(&out); }
-                    s += &r.map_err(|e| trf!("ISO image: {}", e))?;
+                    s += &r.map_err(|e| match e { BuildError::Failed(m) => BuildError::Failed(trf!("ISO image: {}", m)), e => e })?;
                     s.push('\n');
                 }
                 for (k, m) in &info.report.items {
@@ -846,7 +888,7 @@ impl App {
                 s += if info.report.ok() { tr("Verification: no errors.") } else { tr("Verification: ERRORS detected.") };
                 Ok((info.report.ok(), s))
             };
-            let r = run();
+            let r = run_caught(run);
             bdauthor_core::ffmpeg::set_progress_detail(None);
             send(Msg::Done(r));
         });
@@ -855,17 +897,14 @@ impl App {
     fn poll(&mut self) {
         let mut done = false;
         if let Some(rx) = &self.rx {
-            while let Ok(m) = rx.try_recv() {
+            for m in pending(rx) {
                 match m {
                     Msg::Log(l) => self.log.push(l),
                     Msg::Progress(p) => self.progress = p as f32,
                     Msg::Detail(d) => self.ffmpeg_detail = Some(d),
                     Msg::Done(r) => {
                         self.ffmpeg_detail = None;
-                        self.result = Some(match r {
-                            Ok(x) => x,
-                            Err(e) => (false, if e.contains("annulee") { tr("Build cancelled.").to_string() } else { trf!("Failed: {}", e) }),
-                        });
+                        self.result = Some(r.unwrap_or_else(|e| (false, e.message())));
                         done = true;
                     }
                 }
@@ -1899,4 +1938,38 @@ fn detected_video_format(base: &Path, file: &str) -> Option<String> {
     } else { None };
     VIDEO_FORMATS.with(|c| c.borrow_mut().insert(p, r.clone()));
     r
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_build_thread_is_a_failure() {
+        let (tx, rx) = channel();
+        tx.send(Msg::Log("a".into())).unwrap();
+        assert!(matches!(pending(&rx).as_slice(), [Msg::Log(_)]));
+        assert!(pending(&rx).is_empty());
+        drop(tx);
+        assert!(matches!(pending(&rx).as_slice(), [Msg::Done(Err(BuildError::Failed(_)))]));
+        // fin normale : le resultat recu n'est pas remplace
+        let (tx, rx) = channel();
+        tx.send(Msg::Done(Ok((true, "ok".into())))).unwrap();
+        drop(tx);
+        assert!(matches!(pending(&rx).as_slice(), [Msg::Done(Ok(_))]));
+    }
+
+    #[test]
+    fn a_panic_keeps_its_message() {
+        let r = run_caught(|| -> Result<(), BuildError> { panic!("clip {}", 3) });
+        assert!(matches!(r, Err(BuildError::Failed(m)) if m.contains("clip 3")));
+    }
+
+    #[test]
+    fn cancelling_does_not_depend_on_the_language() {
+        let e = BuildError::from(bdauthor_core::ffmpeg::Error::Cancelled);
+        assert_eq!(e.message(), tr("Build cancelled."));
+        let e = BuildError::from(bdauthor_core::ffmpeg::Error::Format("annulee".into()));
+        assert!(e.message().contains("annulee") && matches!(e, BuildError::Failed(_)));
+    }
 }

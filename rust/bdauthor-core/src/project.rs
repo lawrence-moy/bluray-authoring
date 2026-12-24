@@ -159,8 +159,16 @@ fn snap_mark(sc: &ClipScan, t: f64) -> u32 {
 
 struct SlotSpec { label: String, source: PathBuf, at: Option<f64>, duration: f64, commands: Vec<Command>, go: u32 }
 
+/// Message `m` sur la page `k` du pop-up commun (`video` absent) ou de celui d'une video.
+pub(crate) fn popup_message(video: Option<usize>, k: usize, m: &str) -> String {
+    match video {
+        None => trf!("pop-up page {}: {}", k + 1, m),
+        Some(v) => trf!("pop-up of video {}, page {}: {}", v + 1, k + 1, m),
+    }
+}
+
 /// Erreurs des menus pop-up utilises : nombre de pages et destinations (une page visee est une page du meme pop-up).
-fn popup_errors(ds: &Designs, n: usize) -> Vec<String> {
+pub(crate) fn popup_errors(ds: &Designs, n: usize) -> Vec<String> {
     let mut errs = Vec::new();
     for (video, p) in ds.popups_in_use(n) {
         let npp = p.pages.len();
@@ -174,12 +182,7 @@ fn popup_errors(ds: &Designs, n: usize) -> Vec<String> {
             if d.items.iter().any(|it| matches!(it.kind, Kind::Nav { action: NavAction::Goto, target: None, .. })) {
                 msgs.push(tr("a “Go to…” button has no destination").to_string());
             }
-            for m in msgs {
-                errs.push(match video {
-                    None => trf!("pop-up page {}: {}", k + 1, m),
-                    Some(v) => trf!("pop-up of video {}, page {}: {}", v + 1, k + 1, m),
-                });
-            }
+            errs.extend(msgs.iter().map(|m| popup_message(video, k, m)));
         }
     }
     errs

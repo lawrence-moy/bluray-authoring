@@ -30,14 +30,12 @@
 Mesures sur tout le Rust (35 000 lignes) et lecture des zones à risque, pas de chaque ligne. Numéros de ligne : commit `c579ea8`.
 Pas de grande réécriture : avancer par étapes, dans cet ordre.
 
-1. **Défauts à corriger**
-   - [ ] Génération qui plante : si le fil de construction panique, `App::poll` (`main.rs:855`) ignore le canal fermé et
-     l'interface reste « en cours ». Traiter `TryRecvError::Disconnected` comme un échec.
-   - [ ] Annulation reconnue seulement en français : `main.rs:867` cherche « annulee » dans le texte de l'erreur. Transmettre
-     `Error::Cancelled` au lieu d'une chaîne.
-   - [ ] `bench.rs` (`measure_runs_x264_and_reports_missing_hardware`) et `project.rs`
-     (`unavailable_hardware_encoder_falls_back_to_x264`) échouent sur un PC qui a Quick Sync : ils supposent son absence.
-   - [ ] `ProjectModel::validate` ignore les pages de pop-up (sons, images, langues non signalés avant la génération).
+1. **Défauts** (corrigés le 24/12/2026)
+   - [x] Génération qui plante : `run_caught` transforme une panique en échec avec son message ; `pending` ajoute un échec si le fil
+     s'arrête sans résultat (`main.rs`).
+   - [x] Annulation reconnue par `Error::Cancelled` (`BuildError::Cancelled`), quelle que soit la langue.
+   - [x] Les 2 tests d'encodeur matériel choisissent un encodeur réellement absent du PC (`common::missing_hardware`).
+   - [x] `ProjectModel::validate` contrôle aussi les pop-up utilisés : destinations, langues, sons, images d'animation.
 2. **Mémoire** (bloquant pour un vrai film)
    - [x] Clips écrits dès qu'ils sont prêts (`disc::DiscWriter`, 23/12/2026) : dans `.bdauthor_construction` (dossier de sortie),
      déplacés dans `BDMV` à la fin ; retirés après une erreur ou une annulation, l'ancien disque reste intact. Pour refaire un

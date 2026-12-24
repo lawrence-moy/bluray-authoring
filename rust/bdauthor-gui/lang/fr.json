@@ -166,6 +166,8 @@
   "Verification: no errors.": "Vérification : aucune erreur.",
   "Verification: ERRORS detected.": "Vérification : ERREURS détectées.",
   "Build cancelled.": "Construction annulée.",
+  "internal error: {}": "erreur interne : {}",
+  "the build stopped unexpectedly": "la construction s'est arrêtée de façon inattendue",
   "Videos": "Vidéos",
   "Project recovery": "Récupération du projet",
   "An auto-save more recent than the project was found ({}). The program may have stopped before saving.": "Une sauvegarde automatique plus récente que le projet a été trouvée ({}). Le programme s'est peut-être arrêté avant l'enregistrement.",

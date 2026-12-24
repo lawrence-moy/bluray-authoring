@@ -287,3 +287,33 @@ fn removing_a_language_clears_it_from_the_popups() {
         assert!(matches!(p.pages[0].items[k].kind, Kind::Nav { target: None, .. }));
     }
 }
+
+/// La verification du projet signale les pop-up utilises, comme les pages du menu ; pas ceux qui n'iront pas sur le disque.
+#[test]
+fn project_validation_covers_the_popups() {
+    use bdauthor_core::design::{SubChoice, Target};
+    use bdauthor_core::editor::{customize_popup, starter_popup_page};
+    use bdauthor_core::model::{ProjectModel, VideoEntry};
+    common::fr();
+    let mut m = ProjectModel::default();
+    m.videos = vec![VideoEntry::new("a.mp4")];
+    let probs = |m: &ProjectModel| -> Vec<String> { m.validate(std::path::Path::new("/nonexistent")).into_iter().filter(|p| !p.starts_with("Vidéo 1")).collect() };
+    m.designs.popup = Some(Default::default());
+    m.designs.popup.as_mut().unwrap().pages.push(starter_popup_page());
+    assert!(probs(&m).is_empty(), "{:?}", probs(&m));
+    let it = m.designs.popup.as_mut().unwrap().pages[0].items.last_mut().unwrap();
+    if let Kind::Nav { action, target, .. } = &mut it.kind { *action = NavAction::Goto; *target = Some(Target::Audio(9, Some(5))); }
+    it.sub = SubChoice::Lang(9);
+    it.look.sounds = Some(bdauthor_core::style::ItemSounds { select: "bip.wav".into(), ..Default::default() });
+    it.look.skin.sel_frames = vec!["anim.png".into()];
+    let want = ["la destination n'existe pas", "destination invalide", "langue de sous-titres", "bip.wav", "anim.png"];
+    for (custom, place) in [(false, "page 1 du pop-up"), (true, "pop-up de la vidéo 1")] {
+        if custom { customize_popup(&mut m.designs, 0); }
+        let p = probs(&m);
+        for w in want { assert!(p.iter().any(|x| x.contains(w)), "{w} : {p:?}"); }
+        assert!(p.iter().filter(|x| !x.contains("bip.wav")).all(|x| x.contains(place)), "{p:?}");
+    }
+    // pop-up vide pour la seule video : le modele commun ne sert plus
+    m.designs.popup_custom.get_mut(&0).unwrap().pages.clear();
+    assert!(probs(&m).is_empty(), "{:?}", probs(&m));
+}
