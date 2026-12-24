@@ -16,6 +16,8 @@ pub struct Place {
     pub home: usize,
     /// nombre de videos du projet
     pub videos: usize,
+    /// pop-up : nombre de chapitres de la video en cours, s'il est connu (une vignette d'un chapitre absent n'est pas sur le disque)
+    pub chapters: Option<usize>,
 }
 
 /// Ce que demande un bouton.
@@ -72,7 +74,10 @@ pub enum Step {
 /// derniere page, bouton sans destination).
 pub fn button_action(it: &Item, at: &Place) -> Option<ButtonAction> {
     match &it.kind {
-        Kind::Slot { chapter, .. } if at.popup => Some(ButtonAction::Seek(*chapter)),
+        Kind::Slot { chapter, .. } if at.popup => {
+            let absent = matches!((chapter, at.chapters), (Some(r), Some(n)) if *r == 0 || *r as usize > n);
+            (!absent).then_some(ButtonAction::Seek(*chapter))
+        }
         Kind::Slot { video, link, start, .. } => {
             let v = video.filter(|v| *v < at.videos)?;
             Some(match (link, start) {
@@ -134,7 +139,7 @@ mod tests {
         it.kind = Kind::Nav { action, text: String::new(), target };
         it
     }
-    const MENU: Place = Place { popup: false, page: 1, pages: 3, home: 2, videos: 2 };
+    const MENU: Place = Place { popup: false, page: 1, pages: 3, home: 2, videos: 2, chapters: None };
     const POPUP: Place = Place { popup: true, ..MENU };
     fn step(it: &Item, at: &Place) -> Option<Step> { button_action(it, at).map(|a| resolve(a, slot_return(it), at)) }
 
@@ -173,6 +178,8 @@ mod tests {
         // pop-up : toujours la video en cours
         if let Kind::Slot { video, chapter, .. } = &mut it.kind { (*video, *chapter) = (None, Some(3)); }
         assert_eq!(step(&it, &POPUP), Some(Step::Seek(Some(3))));
+        assert_eq!(step(&it, &Place { chapters: Some(3), ..POPUP }), Some(Step::Seek(Some(3))));
+        assert_eq!(step(&it, &Place { chapters: Some(2), ..POPUP }), None);
         assert_eq!(step(&it, &MENU), None);
     }
 }

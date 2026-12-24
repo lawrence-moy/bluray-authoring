@@ -1,36 +1,59 @@
 //! Simulation de la telecommande dans l'editeur : fleches pour passer d'un bouton a l'autre (meme regle de voisinage que le disque),
-//! Entree pour valider (etat « active » visible un instant), puis ouverture de la page visee ou lecture simulee de la video.
+//! Entree pour valider (etat « active » visible un instant), puis ouverture de la page visee ou lecture simulee de la video, ou la
+//! touche P ouvre le menu pop-up. L'enchainement des ecrans est dans `bdauthor_core::simulation`.
+//!
+//! Le pop-up s'affiche comme dans l'editeur : `App::menu` passe au pop-up de la video tant qu'il est ouvert.
 use crate::i18n::{tr, trf};
 use crate::App;
-use bdauthor_core::action::{resolve, Back, ButtonAction, Place, Step};
+use bdauthor_core::action::{resolve, ButtonAction, Place};
 use bdauthor_core::design::{SlotReturn, SubChoice, Target};
-use bdauthor_core::editor::{page_of_target, sim_buttons, video_title, PageInfo, PageRef, SimButton};
+use bdauthor_core::editor::{buttons_at, popup_mut, video_title, MenuId, PageInfo, PageRef, SimButton};
+use bdauthor_core::simulation::{Playing, Screen};
 use eframe::egui::{self, Color32, Key, Rect};
 use std::time::{Duration, Instant};
 
 /// Duree d'affichage de l'etat « active » avant d'executer l'action.
 const PRESS: Duration = Duration::from_millis(350);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Sim {
     /// bouton selectionne (indice dans la liste des boutons de la page)
     pub btn: usize,
     /// validation en cours (etat « active » affiche)
     pub pressed: Option<Instant>,
-    /// lecture simulee : (texte affiche, page ou revenir a la fin)
-    pub playing: Option<(String, Option<PageRef>)>,
+    /// lecture simulee, avec ou sans son pop-up
+    pub playing: Option<Playing>,
+    /// sous-titres choisis par un bouton : gardes d'une video a l'autre, comme par le lecteur
+    pub sub: SubChoice,
+    /// derniere touche (fermeture automatique du pop-up)
+    pub touched: Instant,
+}
+
+impl Default for Sim {
+    fn default() -> Sim { Sim { btn: 0, pressed: None, playing: None, sub: SubChoice::Keep, touched: Instant::now() } }
 }
 
 impl App {
+    /// Place d'une page dans son menu ; dans un pop-up, avec les chapitres de la video en cours.
+    fn sim_place(&self, info: &PageInfo) -> Place {
+        let popup = info.menu.is_popup();
+        let chapters = if popup { self.popup_video().map(|v| self.video_chapters(v).len()) } else { None };
+        Place { popup, page: info.page, pages: info.pages, home: self.home_page(), videos: self.model.videos.len(), chapters }
+    }
+
     pub(crate) fn sim_page_buttons(&self, info: &PageInfo) -> Vec<SimButton> {
         let Some(d) = info.design(&self.model.designs) else { return vec![] };
-        sim_buttons(info, d, &self.model.designs.style, self.model.videos.len())
+        buttons_at(d, &self.model.designs.style, &self.sim_place(info))
+    }
+
+    /// Instants des chapitres de la video `v`.
+    fn video_chapters(&self, v: usize) -> Vec<f64> {
+        self.model.videos.get(v).map_or_else(Vec::new, |ve| ve.chapter_list(self.durations.get(&ve.file).copied()).into_iter().map(|c| c.0).collect())
     }
 
     /// Page d'accueil (touche TOP MENU) : celle choisie, sinon la page 1.
-    pub(crate) fn home_page(&self) -> Option<PageRef> {
-        let pages = self.pages();
-        self.model.designs.home.and_then(|h| page_of_target(&pages, h)).or_else(|| page_of_target(&pages, Target::Main(0)))
+    fn home_page(&self) -> usize {
+        match self.model.designs.home { Some(Target::Main(q)) if q < self.model.designs.free.len() => q, _ => 0 }
     }
 
     /// L'etat « active » est-il affiche ?
@@ -38,32 +61,61 @@ impl App {
         self.sim.as_ref().map_or(false, |s| s.pressed.is_some())
     }
 
-    pub(crate) fn sim_goto(&mut self, r: PageRef) {
-        self.cur = Some(r);
+    /// Affiche `screen` : page du menu principal, video, ou page du pop-up de cette video.
+    fn sim_show(&mut self, screen: Screen) {
+        let (menu, page, playing) = match screen {
+            Screen::Menu(q) => (MenuId::Main, q, None),
+            Screen::Playing(p) => match (p.popup, p.video) {
+                (Some(q), Some(v)) => {
+                    self.popup_preview = v;
+                    (if self.model.designs.popup_custom.contains_key(&v) { MenuId::PopupOf(v) } else { MenuId::Popup }, q, Some(p))
+                }
+                _ => (MenuId::Main, p.back, Some(Playing { popup: None, ..p })),
+            },
+        };
+        self.menu = menu;
+        self.cur = Some(PageRef(page));
         if let Some(s) = self.sim.as_mut() {
             s.btn = 0;
             s.pressed = None;
+            s.playing = playing;
+            s.touched = Instant::now();
         }
+        self.sel_item = None;
+        self.extra_sel.clear();
+        self.edit_gen += 1;
+    }
+
+    /// Fin de la simulation ; si le pop-up etait ouvert, l'editeur revient au menu principal.
+    pub(crate) fn sim_quit(&mut self) {
+        if let Some(p) = self.sim.as_ref().and_then(|s| s.playing) { self.sim_show(Screen::Menu(p.back)); }
+        self.sim = None;
         self.sel_item = None;
         self.edit_gen += 1;
     }
 
-    /// Execute l'action d'un bouton valide.
-    fn sim_do(&mut self, info: &PageInfo, a: ButtonAction, ret: SlotReturn, sub: SubChoice) {
-        let pages = self.pages();
-        // sous-titres reglés par le bouton, rappeles dans le texte de la lecture simulee
-        let sub_txt = |v: usize| -> String {
-            match sub {
-                SubChoice::Keep => String::new(),
-                SubChoice::Off => tr(" — no subtitles").to_string(),
-                SubChoice::Lang(id) => {
-                    let name = self.model.language_name(id);
-                    let has = self.model.videos.get(v).map_or(false, |x| x.subs.iter().any(|t| t.lang_id == id));
-                    if has { trf!(" — subtitles: {}", name) } else { trf!(" — subtitles: {} (absent from this video: nothing is displayed)", name) }
-                }
+    /// Texte d'une lecture simulee.
+    fn sim_title(&self, p: &Playing, sub: SubChoice) -> String {
+        let Some(v) = p.video else { return tr("Playing all videos in a row").to_string() };
+        let subs = match sub {
+            SubChoice::Keep => String::new(),
+            SubChoice::Off => tr(" — no subtitles").to_string(),
+            SubChoice::Lang(id) => {
+                let name = self.model.language_name(id);
+                let has = self.model.videos.get(v).map_or(false, |x| x.subs.iter().any(|t| t.lang_id == id));
+                if has { trf!(" — subtitles: {}", name) } else { trf!(" — subtitles: {} (absent from this video: nothing is displayed)", name) }
             }
         };
-        // reglage : ce qui change est rappele, puis la page de sortie s'il y en a une
+        let title = video_title(&self.model, v);
+        if p.from <= 0.0 { return trf!("Playing “{}”{}", title, subs); }
+        let s = p.from.round() as i64;
+        trf!("Playing “{}” from {}:{}{}", title, s / 60, format!("{:02}", s % 60), subs)
+    }
+
+    /// Execute l'action d'un bouton valide.
+    fn sim_do(&mut self, info: &PageInfo, a: ButtonAction, ret: SlotReturn, sub: SubChoice) {
+        // reglages : ce qui change est rappele
+        if let Some(s) = self.sim.as_mut().filter(|_| sub != SubChoice::Keep) { s.sub = sub; }
         match a {
             ButtonAction::Go(Target::Stay(_)) => {
                 self.notice = match sub {
@@ -71,51 +123,28 @@ impl App {
                     SubChoice::Off => tr("Simulation: subtitles hidden.").to_string(),
                     SubChoice::Lang(id) => trf!("Simulation: subtitles set to “{}”.", self.model.language_name(id)),
                 };
-                self.edit_gen += 1;
             }
             ButtonAction::Go(Target::Audio(id, _)) => {
-                // seule la langue audio change (pour les videos lues ensuite)
                 let name = self.model.language_name(id);
                 let has = self.model.videos.iter().any(|v| v.audio.iter().any(|t| t.lang_id == id));
                 self.notice = if has { trf!("Simulation: audio language set to “{}”.", name) } else { trf!("Simulation: no video has audio in “{}”: nothing changes.", name) };
-                self.edit_gen += 1;
             }
             _ => {}
         }
-        let page_ref = |q: usize| page_of_target(&pages, Target::Main(q));
-        let back_ref = |b: Back| match b { Back::Home => self.home_page(), Back::Page(q) => page_ref(q) };
-        let mut play: Option<(String, Option<PageRef>)> = None;
-        let mut go: Option<PageRef> = None;
-        let at = Place { popup: false, page: info.page, pages: info.pages, home: self.home_page().map_or(0, |h| h.0), videos: self.model.videos.len() };
-        match resolve(a, ret, &at) {
-            Step::Play { video: v, start, back } => {
-                let title = video_title(&self.model, v);
-                let what = match start {
-                    None => trf!("Playing “{}”{}", title, sub_txt(v)),
-                    Some(t) => {
-                        let s = t.round().max(0.0) as i64;
-                        trf!("Playing “{}” from {}:{}{}", title, s / 60, format!("{:02}", s % 60), sub_txt(v))
-                    }
-                };
-                play = Some((what, back_ref(back)));
-            }
-            Step::PlayAll { back } => play = Some((tr("Playing all videos in a row").to_string(), back_ref(back))),
-            Step::Page(q) => go = page_ref(q),
-            // le menu pop-up n'est pas encore simule
-            Step::Stay | Step::Seek(_) | Step::ClosePopup | Step::MainMenu => return,
-            Step::Missing => {}
-        }
-        if let Some(p) = play {
-            if let Some(s) = self.sim.as_mut() { s.playing = Some(p); }
-            self.edit_gen += 1;
-        } else if let Some(r) = go {
-            self.sim_goto(r);
-        } else {
-            self.notice = tr("Simulation: this button's destination does not exist.").into();
+        let playing = self.sim.as_ref().and_then(|s| s.playing);
+        let now = playing.map_or(Screen::Menu(info.page), Screen::Playing);
+        let chapters = playing.and_then(|p| p.video).map(|v| self.video_chapters(v)).unwrap_or_default();
+        let menu_return = popup_mut(&mut self.model.designs, info.menu).map(|p| p.menu_return).unwrap_or_default();
+        let at = self.sim_place(info);
+        match now.after(resolve(a, ret, &at), at.home, &chapters, menu_return) {
+            // reglage sans page de sortie : la page reste telle quelle, bouton selectionne compris
+            Some(s) if s == now => self.edit_gen += 1,
+            Some(s) => self.sim_show(s),
+            None => self.notice = tr("Simulation: this button's destination does not exist.").into(),
         }
     }
 
-    /// Dessin et commandes de la simulation par-dessus l'apercu (`rect` : zone de l'apercu, `k` : pixels d'ecran par pixel du plan 1920).
+/// Dessin et commandes de la simulation par-dessus l'apercu (`rect` : zone de l'apercu, `k` : pixels d'ecran par pixel du plan 1920).
     pub(crate) fn sim_ui(&mut self, ctx: &egui::Context, info: &PageInfo, resp: &egui::Response, painter: &egui::Painter, rect: Rect, k: f32) {
         let Some(mut sim) = self.sim.clone() else { return };
         // les touches vont a la simulation, pas a un bouton de l'interface qui aurait garde le focus
@@ -127,36 +156,47 @@ impl App {
         };
         let keys = ctx.input(|i| {
             (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight),
-             i.key_pressed(Key::Enter) || i.key_pressed(Key::Space), i.key_pressed(Key::Escape), i.key_pressed(Key::Home) || i.key_pressed(Key::M))
+             i.key_pressed(Key::Enter) || i.key_pressed(Key::Space), i.key_pressed(Key::Escape), i.key_pressed(Key::Home) || i.key_pressed(Key::M), i.key_pressed(Key::P))
         });
-        let (up, down, left, right, ok, esc, top_menu) = keys;
+        let (up, down, left, right, ok, esc, top_menu, pop_up) = keys;
         // touche TOP MENU (Origine ou M) : accueil, meme pendant une lecture
         if top_menu {
-            sim.playing = None;
-            sim.pressed = None;
-            self.sim = Some(sim);
-            if let Some(h) = self.home_page() { self.sim_goto(h); }
+            self.sim_show(Screen::Menu(self.home_page()));
             return;
         }
 
         // lecture simulee d'une video
-        if let Some((what, back)) = sim.playing.clone() {
+        if let Some(p) = sim.playing.filter(|p| p.popup.is_none()) {
+            let has_popup = p.video.is_some_and(|v| self.model.designs.popup_for(v).is_some());
             painter.rect_filled(rect, 0.0, Color32::from_black_alpha(220));
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("▶  {what}"), egui::FontId::proportional(22.0), Color32::WHITE);
-            help(painter, tr("End of the video: Enter, Esc or click"));
-            if ok || esc || resp.clicked() {
-                sim.playing = None;
-                self.sim = Some(sim);
-                match back { Some(r) => self.sim_goto(r), None => self.edit_gen += 1 }
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("▶  {}", self.sim_title(&p, sim.sub)), egui::FontId::proportional(22.0), Color32::WHITE);
+            help(painter, if has_popup { tr("P: pop-up menu · End of the video: Enter, Esc or click") } else { tr("End of the video: Enter, Esc or click") });
+            if pop_up {
+                if has_popup { self.sim_show(Screen::Playing(Playing { popup: Some(0), ..p })); }
+                else if p.video.is_none() { self.notice = tr("Simulation: “Play all” has no pop-up menu.").into(); }
+                else { self.notice = tr("Simulation: this video has no pop-up menu.").into(); }
+            } else if ok || esc || resp.clicked() {
+                self.sim_show(Screen::Menu(p.back));
             }
             return;
+        }
+        // menu pop-up : P ou Echap le ferme, ainsi que le delai sans touche
+        if let Some(p) = sim.playing {
+            if up || down || left || right || ok || resp.clicked() { sim.touched = Instant::now(); }
+            let wait = popup_mut(&mut self.model.designs, info.menu).and_then(|p| p.timeout_s).map(|t| Duration::from_secs(t as u64));
+            let left_s = wait.map(|w| w.saturating_sub(sim.touched.elapsed()));
+            if pop_up || esc || left_s.is_some_and(|l| l.is_zero()) {
+                self.sim_show(Screen::Playing(Playing { popup: None, ..p }));
+                return;
+            }
+            if let Some(l) = left_s { ctx.request_repaint_after(l); }
         }
 
         let buttons = self.sim_page_buttons(info);
         if buttons.is_empty() {
             help(painter, tr("No button on this page · Esc: quit the simulation"));
             self.sel_item = None;
-            if esc { self.sim = None; self.edit_gen += 1; } else { self.sim = Some(sim); }
+            if esc { self.sim_quit(); } else { self.sim = Some(sim); }
             return;
         }
         if sim.btn >= buttons.len() { sim.btn = 0; }
@@ -170,9 +210,7 @@ impl App {
                 ctx.request_repaint_after(PRESS.saturating_sub(t.elapsed()));
             }
         } else if esc {
-            self.sim = None;
-            self.sel_item = None;
-            self.edit_gen += 1;
+            self.sim_quit();
             return;
         } else {
             let n = buttons[sim.btn].neighbors;
@@ -191,8 +229,10 @@ impl App {
             }
         }
         self.sel_item = Some(buttons[sim.btn].item);
+        let (btn, popup) = (sim.btn + 1, sim.playing.is_some());
         self.sim = Some(sim);
-        help(painter, &trf!("Simulation · button {} of {} · Arrows: move · Enter: confirm · M: TOP MENU · Esc: quit the simulation", self.sim.as_ref().map_or(0, |s| s.btn) + 1, buttons.len()));
+        help(painter, &if popup { trf!("Pop-up menu · button {} of {} · Arrows: move · Enter: confirm · P or Esc: close it · M: TOP MENU", btn, buttons.len()) }
+            else { trf!("Simulation · button {} of {} · Arrows: move · Enter: confirm · M: TOP MENU · Esc: quit the simulation", btn, buttons.len()) });
         if let Some((a, ret, sub)) = action {
             self.sim_do(info, a, ret, sub);
         }

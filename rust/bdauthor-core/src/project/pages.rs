@@ -340,7 +340,7 @@ pub(super) fn main_pages(look: &Look, next: &mut Numbers, files: &mut DiscWriter
     let mut animated = BTreeSet::new();
     for (k, d) in look.menus.designs.free.iter().enumerate() {
         let what = trf!("page {}{}", k + 1, if d.name.is_empty() { String::new() } else { format!(" ({})", d.name) });
-        let at = Place { popup: false, page: k, pages: look.titles.pages, home: look.titles.home, videos: look.titles.videos };
+        let at = Place { popup: false, page: k, pages: look.titles.pages, home: look.titles.home, videos: look.titles.videos, chapters: None };
         let (buttons, pix, ids) = look.buttons(env, d, &look.decor(d, look.s), at, &|a, step| main_commands(look, a, step))?;
         if buttons.is_empty() { return bad(trf!("{}: no button (the player could not leave it)", what)); }
         if let Some(m) = weight_note(&pix, &what) { (env.log)(&m); }
@@ -488,7 +488,7 @@ fn popup_clip(look: &Look, v: usize, pp: &Popup, files: &mut DiscWriter, env: &m
     let mut all_pix: Vec<u64> = Vec::new();
     for (k, model) in pp.pages.iter().enumerate() {
         let d = popup_page(look, v, model);
-        let at = Place { popup: true, page: k, pages: pp.pages.len(), home: look.titles.home, videos: look.titles.videos };
+        let at = Place { popup: true, page: k, pages: pp.pages.len(), home: look.titles.home, videos: look.titles.videos, chapters: Some(look.menus.chapters[v].len()) };
         let decor = look.decor(&d, look.s);
         let (mut buttons, mut pix, ids) = look.buttons(env, &d, &decor, at, &|a, step| popup_commands(look, v, pp, a, step))?;
         if buttons.is_empty() { return bad(trf!("{}, page {}: no button", what, k + 1)); }

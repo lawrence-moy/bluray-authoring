@@ -2,8 +2,8 @@
 //! gravite, clic sur un constat pour aller a la page, a l'element ou a la video concernes, et carte du disque.
 use crate::i18n::{tr, trf};
 use crate::{App, Mode};
-use bdauthor_core::coherence::{check, Dest, Place, Report, Severity};
-use bdauthor_core::editor::PageRef;
+use bdauthor_core::coherence::{check, page_name, Dest, PageNode, Place, Report, Severity};
+use bdauthor_core::editor::{MenuId, PageRef};
 use eframe::egui::{self, Color32, RichText};
 
 const RED: Color32 = Color32::from_rgb(230, 100, 90);
@@ -19,23 +19,19 @@ impl App {
         check(&self.model, &|v| self.model.videos.get(v).and_then(|ve| self.durations.get(&ve.file).copied()))
     }
 
+    fn coherence_open(&mut self, menu: MenuId, page: usize, item: Option<usize>) {
+        self.mode = Mode::MiseEnPage;
+        self.set_menu(menu);
+        self.cur = Some(PageRef(page));
+        self.sel_item = item;
+        self.extra_sel.clear();
+    }
+
     /// Montre ce que vise un constat.
     fn coherence_go(&mut self, place: Place) {
         match place {
-            Place::Page(k) => {
-                self.mode = Mode::MiseEnPage;
-                self.set_menu(bdauthor_core::editor::MenuId::Main);
-                self.cur = Some(PageRef(k));
-                self.sel_item = None;
-                self.extra_sel.clear();
-            }
-            Place::Item(k, i) => {
-                self.mode = Mode::MiseEnPage;
-                self.set_menu(bdauthor_core::editor::MenuId::Main);
-                self.cur = Some(PageRef(k));
-                self.sel_item = Some(i);
-                self.extra_sel.clear();
-            }
+            Place::Page(menu, k) => self.coherence_open(menu, k, None),
+            Place::Item(menu, k, i) => self.coherence_open(menu, k, Some(i)),
             Place::Video(v) => {
                 self.mode = Mode::Projet;
                 self.sel = Some(v);
@@ -77,8 +73,8 @@ impl App {
                 for (k, f) in shown {
                     let sel = self.coherence_sel == Some(k);
                     let where_ = match f.place {
-                        Place::Page(p) => bdauthor_core::coherence::page_name(&self.model, p),
-                        Place::Item(p, i) => trf!("{} · item {}", bdauthor_core::coherence::page_name(&self.model, p), i + 1),
+                        Place::Page(menu, p) => page_name(&self.model, menu, p),
+                        Place::Item(menu, p, i) => trf!("{} · item {}", page_name(&self.model, menu, p), i + 1),
                         Place::Video(v) => trf!("Video {}", v + 1),
                     };
                     let resp = ui.horizontal(|ui| {
@@ -106,39 +102,55 @@ impl App {
                 ui.label(RichText::new(tr("Map of the disc")).strong());
                 egui::ScrollArea::vertical().id_salt("carte").auto_shrink([false, true]).show(ui, |ui| {
                     egui::Grid::new("carte_disque").num_columns(2).spacing([10.0, 4.0]).striped(true).show(ui, |ui| {
-                        for (k, p) in r.pages.iter().enumerate() {
-                            let mut name = p.name.clone();
-                            if k == r.home { name = format!("⌂ {name}"); }
-                            let col = if p.reachable { ui.visuals().text_color() } else { RED };
-                            if ui.add(egui::Label::new(RichText::new(name).color(col)).sense(egui::Sense::click())).on_hover_text(tr("Click: open this page")).clicked() { go = Some(Place::Page(k)); }
-                            let mut parts: Vec<String> = p.exits.iter().map(|e| {
-                                let d = match e.dest {
-                                    Dest::Page(q) => r.pages.get(q).map_or_else(|| trf!("Page {}", q + 1), |x| x.name.clone()),
-                                    Dest::Video(v) => trf!("Video {}", v + 1),
-                                    Dest::PlayAll => tr("Play all").to_string(),
-                                };
-                                match e.auto_s { Some(s) => trf!("{} (auto {} s)", d, s), None => d }
-                            }).collect();
-                            if parts.is_empty() { parts.push(tr("no exit").to_string()); }
-                            let mut line = format!("→ {}", parts.join(" · "));
-                            if !p.reachable { line = format!("{line}   ← {}", tr("nothing leads here")); }
-                            ui.label(RichText::new(line).color(if p.reachable { ui.visuals().weak_text_color() } else { RED }));
-                            ui.end_row();
-                        }
+                        pages_map(ui, MenuId::Main, &r.pages, Some(r.home), &mut go);
                         for (v, n) in r.videos.iter().enumerate() {
-                            let orphan = n.from.is_empty() || n.from.iter().all(|k| !r.pages.get(*k).is_some_and(|p| p.reachable));
+                            let orphan = !n.played;
                             let col = if orphan { AMBER } else { ui.visuals().text_color() };
                             if ui.add(egui::Label::new(RichText::new(trf!("Video {}", v + 1)).color(col)).sense(egui::Sense::click())).on_hover_text(&n.title).clicked() { go = Some(Place::Video(v)); }
                             let names = |l: &[usize]| l.iter().map(|k| r.pages.get(*k).map_or(String::new(), |p| p.name.clone())).collect::<Vec<_>>().join(", ");
-                            let line = if n.from.is_empty() { tr("played by no button").to_string() } else { trf!("played from {} · return: {}", names(&n.from), names(&n.returns)) };
+                            let mut parts: Vec<String> = Vec::new();
+                            if !n.from.is_empty() { parts.push(trf!("played from {} · return: {}", names(&n.from), names(&n.returns))); }
+                            if !n.from_popups.is_empty() {
+                                let l: Vec<String> = n.from_popups.iter().map(|v| (v + 1).to_string()).collect();
+                                parts.push(trf!("played from the pop-up menu of video {}", l.join(", ")));
+                            }
+                            if parts.is_empty() { parts.push(tr("played by no button").to_string()); }
+                            let line = parts.join(" · ");
                             ui.label(RichText::new(line).color(if orphan { AMBER } else { ui.visuals().weak_text_color() }));
                             ui.end_row();
                         }
+                        for p in &r.popups { pages_map(ui, p.menu, &p.pages, None, &mut go); }
                     });
                 });
             }
         });
         if let Some(p) = go { self.coherence_go(p); }
         if !open { self.show_coherence = false; }
+    }
+}
+
+/// Lignes de la carte du disque pour les pages d'un menu ; un clic sur une page la vise dans `go`.
+fn pages_map(ui: &mut egui::Ui, menu: MenuId, pages: &[PageNode], home: Option<usize>, go: &mut Option<Place>) {
+    for (k, p) in pages.iter().enumerate() {
+        let name = if home == Some(k) { format!("⌂ {}", p.name) } else { p.name.clone() };
+        let col = if p.reachable { ui.visuals().text_color() } else { RED };
+        if ui.add(egui::Label::new(RichText::new(name).color(col)).sense(egui::Sense::click())).on_hover_text(tr("Click: open this page")).clicked() { *go = Some(Place::Page(menu, k)); }
+        let mut parts: Vec<String> = p.exits.iter().map(|e| {
+            let d = match e.dest {
+                Dest::Page(q) => pages.get(q).map_or_else(|| trf!("Page {}", q + 1), |x| x.name.clone()),
+                Dest::Video(v) => trf!("Video {}", v + 1),
+                Dest::PlayAll => tr("Play all").to_string(),
+                Dest::Chapter(Some(r)) => trf!("chapter {}", r),
+                Dest::Chapter(None) => tr("start of the video").to_string(),
+                Dest::Close => tr("Close").to_string(),
+                Dest::MainMenu => tr("Main menu").to_string(),
+            };
+            match e.auto_s { Some(s) => trf!("{} (auto {} s)", d, s), None => d }
+        }).collect();
+        if parts.is_empty() { parts.push(tr("no exit").to_string()); }
+        let mut line = format!("→ {}", parts.join(" · "));
+        if !p.reachable { line = format!("{line}   ← {}", tr("nothing leads here")); }
+        ui.label(RichText::new(line).color(if p.reachable { ui.visuals().weak_text_color() } else { RED }));
+        ui.end_row();
     }
 }

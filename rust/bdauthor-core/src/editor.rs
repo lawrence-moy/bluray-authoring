@@ -666,10 +666,14 @@ pub struct SimButton {
 /// constructeur.
 pub fn sim_buttons(info: &PageInfo, design: &PageDesign, style: &crate::style::ButtonStyle, n_videos: usize) -> Vec<SimButton> {
     // l'accueil ne change pas ce qui est un bouton (il ne sert qu'a suivre les destinations)
-    let at = Place { popup: info.menu.is_popup(), page: info.page, pages: info.pages, home: 0, videos: n_videos };
+    buttons_at(design, style, &Place { popup: info.menu.is_popup(), page: info.page, pages: info.pages, home: 0, videos: n_videos, chapters: None })
+}
+
+/// Comme `sim_buttons`, pour une page dont on connait la place exacte (chapitres de la video en cours, pour un pop-up).
+pub fn buttons_at(design: &PageDesign, style: &crate::style::ButtonStyle, at: &Place) -> Vec<SimButton> {
     let mut out: Vec<SimButton> = Vec::new();
     for (idx, it) in design.items.iter().enumerate() {
-        let Some(action) = button_action(it, &at) else { continue };
+        let Some(action) = button_action(it, at) else { continue };
         let st = it.look.style.as_ref().unwrap_or(style);
         let (mx, my) = st.margins(it.w, it.h);
         // bouton tourne : comme sur le disque, le rectangle qui englobe ses images tournees (halo compris)

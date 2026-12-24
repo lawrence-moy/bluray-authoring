@@ -334,7 +334,7 @@ impl App {
     pub(crate) fn pages(&self) -> Vec<PageInfo> { bdauthor_core::editor::list_menu_pages(&self.model, self.menu) }
 
     /// Video sur laquelle l'apercu du pop-up est pose : celle du pop-up personnalise, sinon celle choisie dans les reglages.
-    fn popup_video(&self) -> Option<usize> {
+    pub(crate) fn popup_video(&self) -> Option<usize> {
         let last = self.model.videos.len().checked_sub(1)?;
         Some(match self.menu { MenuId::PopupOf(v) => v, _ => self.popup_preview }.min(last))
     }
@@ -835,18 +835,14 @@ impl App {
         let custom = info.design(&self.model.designs).is_some();
 
         ui.horizontal_wrapped(|ui| {
-            if self.menu.is_popup() {
+            if self.sim.is_some() {
+                if ui.button(tr("■ Stop the simulation")).clicked() { self.sim_quit(); }
+            } else if self.menu.is_popup() {
                 ui.label(egui::RichText::new(tr("Pop-up menu: shown over the video being played (preview on an image of the video chosen in the page settings)")).weak());
-            } else if self.sim.is_none() {
-                if ui.button(tr("▶ Simulate the remote control")).on_hover_text(tr("Browse the menu as on a player: arrows, Enter, Esc")).clicked() {
-                    self.sim = Some(crate::sim_ui::Sim::default());
-                    self.sel_item = None;
-                    self.drag = None;
-                    self.edit_gen += 1;
-                }
-            } else if ui.button(tr("■ Stop the simulation")).clicked() {
-                self.sim = None;
+            } else if ui.button(tr("▶ Simulate the remote control")).on_hover_text(tr("Browse the menu as on a player: arrows, Enter, Esc, P for the pop-up menu during a video")).clicked() {
+                self.sim = Some(crate::sim_ui::Sim::default());
                 self.sel_item = None;
+                self.drag = None;
                 self.edit_gen += 1;
             }
             ui.separator();

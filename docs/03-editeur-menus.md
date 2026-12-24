@@ -163,7 +163,7 @@ Cliquez dans une zone vide de l'aperçu :
 - **Vidéos qui ont ce menu pop-up** (modèle commun) : décochez une vidéo pour qu'elle n'en ait pas ; une vidéo personnalisée est grisée ;
 - **Animations des boutons** (sur la première page) : une cadence pour tout le pop-up.
 
-« Tout lire » n'a pas de menu pop-up, ni une vidéo d'une autre taille que le menu. La simulation de la télécommande ne parcourt pour l'instant que le menu principal.
+« Tout lire » n'a pas de menu pop-up, ni une vidéo d'une autre taille que le menu. Pour l'essayer, lancez **▶ Simuler la télécommande** depuis le menu principal, puis **P** pendant une vidéo.
 
 ## Signalements dans l'éditeur
 
@@ -178,15 +178,18 @@ Cliquez dans une zone vide de l'aperçu :
 - **flèches** : passer au bouton voisin, avec la même règle que sur le disque ;
 - **Entrée** ou clic : valider ; l'état « activé » s'affiche un instant ;
 - **M** : touche TOP MENU, retour à la page d'accueil ;
-- **Échap** : arrêter la simulation.
+- **P** : touche POP UP MENU, pendant une vidéo : ouvre son menu pop-up, ou le ferme (**Échap** aussi) ;
+- **Échap** : arrêter la simulation, depuis une page du menu.
 
-Les lectures de vidéo sont simulées par un écran noir ; à la fin, le menu revient là où le disque reviendrait. Les réglages de langue et de sous-titres sont annoncés.
+Les lectures de vidéo sont simulées par un écran noir ; à la fin, le menu revient là où le disque reviendrait. Les réglages de langue et de sous-titres sont annoncés, et les sous-titres choisis restent valables pour les vidéos suivantes.
+
+Le pop-up est celui de la vidéo en cours, posé sur une image de cette vidéo : les vignettes des chapitres qu'elle n'a pas sont sautées, une vignette de chapitre reprend la lecture à cet instant, et la fermeture automatique est respectée.
 
 > 📷 **Capture à faire — `img/simulateur.png`** : simulation en cours, bandeau « Simulation · bouton 2 sur 5 … » visible, un bouton sélectionné.
 
 ## Vérifier les menus
 
-**Édition › Vérifier les menus…** examine le menu comme un tout : pages, boutons, vidéos et retours.
+**Édition › Vérifier les menus…** examine les menus comme un tout : pages, boutons, vidéos et retours, dans le menu principal et dans les menus pop-up.
 
 > 📷 **Capture à faire — `img/verifier-menus.png`** : fenêtre *Vérifier les menus* avec quelques constats (erreur, avertissements, infos) et la carte du disque.
 
@@ -194,15 +197,15 @@ En haut, le nombre d'**erreurs**, d'**avertissements** et d'**infos** ; cliquez 
 
 | Règle | Ce qui est signalé |
 |---|---|
-| **Accessibilité** | une page vers laquelle aucun bouton ne mène depuis l'accueil |
-| **Vidéos orphelines** | une vidéo qu'aucun bouton ne lance, ou seulement depuis des pages inaccessibles (« Tout lire » compte pour toutes les vidéos) |
+| **Accessibilité** | une page vers laquelle aucun bouton ne mène depuis l'accueil, ou depuis la première page du pop-up ; un pop-up qui ne peut jamais s'ouvrir ; une page de pop-up sans aucun bouton pour une vidéo (erreur : le disque ne pourrait pas être généré) |
+| **Vidéos orphelines** | une vidéo qu'aucun bouton ne lance, ou seulement depuis des pages inaccessibles (« Tout lire » compte pour toutes les vidéos, et un bouton de pop-up compte si ce pop-up peut s'ouvrir) |
 | **Retour après lecture** | une vignette qui revient à une page supprimée |
 | **Lancement automatique** | des pages qui se lancent l'une l'autre sans fin ; si la boucle lit une vidéo, c'est signalé comme une information (boucle de démonstration ?) |
 | **Navigation aux flèches** | un bouton impossible à atteindre avec les flèches depuis le bouton sélectionné à l'ouverture ; une flèche réglée à la main sans retour |
-| **Chapitres** | une vignette dont le chapitre lié a disparu ; un départ après la fin de la vidéo (erreur) |
+| **Chapitres** | une vignette dont le chapitre lié a disparu ; un départ après la fin de la vidéo (erreur) ; dans un pop-up, un chapitre qu'aucune de ses vidéos n'a |
 | **Langues** | un réglage audio ou de sous-titres sans piste dans certaines vidéos |
 | **Doublons** | deux boutons de la même page qui font exactement la même chose |
 
-En bas, la **carte du disque** résume chaque page (🏠 l'accueil) avec ses sorties, et chaque vidéo avec les pages qui la lancent et où l'on revient. Les pages inaccessibles sont en rouge, les vidéos jamais lancées en orange.
+En bas, la **carte du disque** résume chaque page (🏠 l'accueil) avec ses sorties, et chaque vidéo avec les pages (ou les pop-up) qui la lancent et où l'on revient. Les pages des pop-up suivent. Les pages inaccessibles sont en rouge, les vidéos jamais lancées en orange.
 
 Les erreurs et avertissements sont aussi écrits en tête du journal de génération, sans la bloquer.

@@ -58,10 +58,14 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
      `background` (clips de fond), `pages` (numéros de titre, pages du menu, pop-up), `navigation` (playlists, objets, sons).
    - [x] Module `action` : seule description de ce que fait un bouton. `button_action` dit ce qu'il demande (`None` : absent du
      disque), `resolve` où cela mène (`Step`). Le constructeur en tire les commandes, la simulation et le vérificateur leurs
-     effets. Les cas propres au pop-up (`Seek`, `ClosePopup`, `MainMenu`) y sont déjà ; `coherence::effect` et `sim_do` les
-     ignorent encore (groupe 4). Dans l'éditeur, les vignettes, « Fermer » et « Menu principal » d'un pop-up sont désormais
+     effets, y compris pour les cas propres au pop-up (`Seek`, `ClosePopup`, `MainMenu`). Dans l'éditeur, les vignettes, « Fermer » et « Menu principal » d'un pop-up sont désormais
      proposés pour les flèches choisies à la main.
-4. **Pop-up** dans le vérificateur puis le simulateur (voir la section suivante).
+4. **Pop-up** dans le vérificateur et le simulateur (fait le 24/12/2026)
+   - [x] `coherence` : flèches, langues et doublons valent pour tous les menus (`Menu`) ; `check_popups` ajoute les pages
+     inaccessibles, les pop-up qui ne s'ouvrent jamais, les chapitres absents, les pages sans bouton pour une vidéo (qui arrêtaient la
+     génération après l'encodage) et suit les vidéos lancées de pop-up en pop-up. `Place::Page` / `Item` portent le `MenuId`.
+   - [x] `simulation` (cœur) : écran affiché et suite d'un bouton (`Screen::after`), testé sans l'interface. `sim_ui` : touche P,
+     fermeture automatique ; `App::menu` passe au pop-up tant qu'il est ouvert.
 5. **Interface**, petit à petit, quand on y touche
    - [ ] `App::update` (890 lignes), `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : une fonction par
      fenêtre ou panneau.
@@ -78,7 +82,7 @@ Au fil de l'eau :
 - [ ] Documentation : séparer ce fichier en architecture, décisions et tâches ; la section 3 décrit encore la version Python.
   `README_EN.md` et `README_GITHUB.md` semblent être d'anciennes copies ; code Python (`bdauthor/`, `tests/`) à archiver.
 
-## Menu pop-up pendant la lecture (disque et éditeur faits ; simulateur et vérificateur à faire)
+## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 
 - Décisions (01/12/2026) : **un modèle commun** à tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de
   `layout` : `pages`, `timeout_s`, `menu_return` = `accueil` | `origine`, `excluded_videos`), repris pour chaque vidéo à la
@@ -110,8 +114,7 @@ Au fil de l'eau :
   `editor::starter_popup_page`. Aperçu posé sur une image de la vidéo `App::popup_preview` (`page_visual`), vignettes d'après ses
   chapitres (`slot_plan`). Inspecteur : vignette = rang du chapitre, actions `NavAction::POPUP`, réglages du pop-up
   (`popup_settings_ui`). Collage d'une vignette d'un menu à l'autre : vidéo / chapitre remis à zéro. Manuel : « Le menu pop-up ».
-- À faire : simulateur (touche P pendant une lecture simulée), vérificateur de cohérence (pages du pop-up inaccessibles,
-  chapitres absents), sélecteur d'image de fond de l'aperçu (instant) ; sur lecteur de salon quand un graveur sera disponible (`SET_BUTTON_PAGE`, `LINK_MK`,
+- À faire : sélecteur d'image de fond de l'aperçu (instant) ; sur lecteur de salon quand un graveur sera disponible (`SET_BUTTON_PAGE`, `LINK_MK`,
   longueur de la table STN qui ne couvre pas l'entrée IG, comme multiAVCHD).
 
 ## Liste des chapitres de la jaquette (`cover::ChapterTable`)
