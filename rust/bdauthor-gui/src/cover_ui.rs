@@ -5,7 +5,7 @@ use crate::App;
 use bdauthor_core::barcode::{self, BarcodeKind};
 use bdauthor_core::cover::{CaseKind, ChapterField, ChapterTable, InfoField, InfoTable, LineArrow, LineStyle, ShapeKind, VAlign, layer_state, layers_or_default, normalize_layers, Cover, CoverItem, CoverKind, CoverLayer, DiscLabel, SheetDoc, FIELDS, FORMATS};
 use bdauthor_core::design::Align;
-use bdauthor_core::editor::ItemAlign;
+use bdauthor_core::arrange::ItemAlign;
 use bdauthor_core::icc::{ColorOut, Intent, Proof};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -650,16 +650,11 @@ impl App {
     fn cover_history_step(&mut self, ctx: &egui::Context) {
         let ms = self.t0.elapsed().as_millis() as u64;
         let cur = (self.model.cover.clone(), self.model.label.clone());
-        self.cover_hist.get_or_insert_with(|| bdauthor_core::cover::EditHistory::new(&cur)).observe(&cur, ms);
+        self.cover_hist.get_or_insert_with(|| bdauthor_core::history::History::new(&cur)).observe(&cur, ms);
         // une zone de saisie du panneau garde ses propres Ctrl+Z ; le texte edite sur la feuille utilise l'historique de la jaquette
         let on_sheet = self.cover_text_edit.is_some_and(|e| e.focused);
         if ctx.wants_keyboard_input() && !on_sheet { return; }
-        let (undo, redo) = ctx.input(|i| {
-            let z = i.key_pressed(Key::Z) && i.modifiers.command;
-            let y = i.key_pressed(Key::Y) && i.modifiers.command;
-            (z && !i.modifiers.shift, y || (z && i.modifiers.shift))
-        });
-        if undo { self.cover_undo_redo(false); } else if redo { self.cover_undo_redo(true); }
+        if let Some(redo) = crate::shortcuts::undo_redo(ctx) { self.cover_undo_redo(redo); }
     }
 
     /// Texte de l'element edite sur la feuille.
@@ -1128,13 +1123,7 @@ impl App {
     fn cover_keys(&mut self, ctx: &egui::Context, doc: &mut dyn SheetDoc) -> bool {
         if ctx.wants_keyboard_input() || self.cover_drag.is_some() || self.cover_text_edit.is_some() { return false; }
         use egui::Modifiers;
-        let (copy, cut, paste) = ctx.input_mut(|i| {
-            let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
-            let copy = has(i, |e| matches!(e, egui::Event::Copy)) || i.consume_key(Modifiers::COMMAND, Key::C);
-            let cut = has(i, |e| matches!(e, egui::Event::Cut)) || i.consume_key(Modifiers::COMMAND, Key::X);
-            let paste = has(i, |e| matches!(e, egui::Event::Paste(t) if t.as_str() == COVER_MARK)) || i.consume_key(Modifiers::COMMAND, Key::V);
-            (copy, cut, paste)
-        });
+        let (copy, cut, paste) = crate::shortcuts::clipboard(ctx, COVER_MARK);
         let mut changed = false;
         if copy || cut {
             if self.cover_copy(&*doc) {
@@ -1169,8 +1158,6 @@ impl App {
     }
 }
 
-/// Texte depose dans le presse-papiers systeme a la copie d'elements de jaquette (le contenu reel reste dans l'application).
-/// Nom affiche d'une zone de la feuille (les noms viennent du coeur, en francais).
 /// Identifiant de la zone de saisie (panneau) du texte `i` du document `page`.
 fn text_edit_id(page: u8, i: usize) -> egui::Id { egui::Id::new(("jaquette_texte", page, i)) }
 
@@ -1246,6 +1233,7 @@ fn selection_tools(ui: &mut egui::Ui, text: &str, fx: &mut bdauthor_core::cover:
     restyled.then_some(click)
 }
 
+/// Nom affiche d'une zone de la feuille (les noms viennent du coeur, en francais).
 fn zone_label(name: &'static str) -> &'static str {
     match name {
         "le dos" => tr("the back"),
@@ -1261,6 +1249,7 @@ fn zone_label(name: &'static str) -> &'static str {
     }
 }
 
+/// Texte depose dans le presse-papiers systeme a la copie d'elements de jaquette (le contenu reel reste dans l'application).
 const COVER_MARK: &str = "bdauthor:jaquette";
 
 /// « Nom (copie) », puis « Nom (copie 2) », « Nom (copie 3) »… : premier nom libre parmi les elements.

@@ -1225,60 +1225,6 @@ impl SheetDoc for DiscLabel {
     }
 }
 
-// ------------------------------------------------------------------ historique annuler / refaire
-/// Historique d'un document : chaque modification empile l'etat precedent (les modifications rapprochees, comme un glissement,
-/// ne font qu'une etape).
-#[derive(Debug, Clone)]
-pub struct EditHistory<T: Clone + PartialEq> {
-    undo: Vec<T>,
-    redo: Vec<T>,
-    last: T,
-    last_ms: u64,
-}
-
-impl<T: Clone + PartialEq> EditHistory<T> {
-    pub const MERGE_MS: u64 = 600;
-    pub const MAX: usize = 200;
-
-    pub fn new(cur: &T) -> Self { EditHistory { undo: vec![], redo: vec![], last: cur.clone(), last_ms: 0 } }
-
-    /// A appeler a chaque image avec l'etat courant et l'heure (ms) : enregistre ce qui a change.
-    pub fn observe(&mut self, cur: &T, ms: u64) {
-        if *cur == self.last { return; }
-        if self.undo.is_empty() || ms.saturating_sub(self.last_ms) > Self::MERGE_MS {
-            self.undo.push(self.last.clone());
-            if self.undo.len() > Self::MAX { self.undo.remove(0); }
-        }
-        self.last = cur.clone();
-        self.last_ms = ms;
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, cur: &mut T) -> bool {
-        let Some(p) = self.undo.pop() else { return false };
-        self.redo.push(cur.clone());
-        *cur = p.clone();
-        self.last = p;
-        self.last_ms = 0;
-        true
-    }
-
-    pub fn redo(&mut self, cur: &mut T) -> bool {
-        let Some(n) = self.redo.pop() else { return false };
-        self.undo.push(cur.clone());
-        *cur = n.clone();
-        self.last = n;
-        self.last_ms = 0;
-        true
-    }
-
-    /// La prochaine modification commence une nouvelle etape, meme si elle suit de pres la precedente.
-    pub fn checkpoint(&mut self) { self.last_ms = 0; }
-
-    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
-    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
-}
-
 fn item_to_value(it: &CoverItem) -> Value {
     let n = |x: f64| Value::Num(x);
     let mut e: Vec<(String, Value)> = Vec::new();
@@ -1536,6 +1482,46 @@ pub fn layer_state(layers: &[CoverLayer], i: usize) -> (bool, bool) {
     layers.get(i).map(|l| (l.visible, l.locked)).unwrap_or((true, false))
 }
 
+/// Nouveau rang de l'element de rang `i` quand celui de rang `from` est deplace au rang `to`.
+pub fn moved_index(i: usize, from: usize, to: usize) -> usize {
+    if i == from { to }
+    else if from < to && i > from && i <= to { i - 1 }
+    else if from > to && i >= to && i < from { i + 1 }
+    else { i }
+}
+
+/// Supprime le calque `l`, sauf si c'est le dernier. Avec `keep_items`, ses elements rejoignent le calque juste derriere (ou devant
+/// s'il etait au fond) ; sinon ils sont supprimes. Rend vrai si c'est fait.
+pub fn remove_layer(items: &mut Vec<CoverItem>, layers: &mut Vec<CoverLayer>, l: usize, keep_items: bool) -> bool {
+    if layers.len() < 2 || l >= layers.len() { return false; }
+    if !keep_items { items.retain(|it| it.layer != l); }
+    for it in items.iter_mut() {
+        if it.layer > l { it.layer -= 1; } else if it.layer == l { it.layer = l.saturating_sub(1); }
+    }
+    layers.remove(l);
+    true
+}
+
+/// Deplace le calque `from` au rang `to` (de l'arriere-plan au premier plan) ; ses elements suivent. Rend vrai si c'est fait.
+pub fn move_layer(items: &mut [CoverItem], layers: &mut Vec<CoverLayer>, from: usize, to: usize) -> bool {
+    if from >= layers.len() || to >= layers.len() { return false; }
+    let moved = layers.remove(from);
+    layers.insert(to, moved);
+    for it in items { it.layer = moved_index(it.layer, from, to); }
+    true
+}
+
+/// Glisser-deposer : met l'element `from` dans le calque `layer`, juste derriere l'element `behind` (`None` : au premier plan du
+/// calque). Rend son nouvel indice.
+pub fn move_item(items: &mut Vec<CoverItem>, from: usize, layer: usize, behind: Option<usize>) -> Option<usize> {
+    if from >= items.len() { return None; }
+    let mut it = items.remove(from);
+    it.layer = layer;
+    let at = match behind { Some(j) => if j > from { j - 1 } else { j }, None => items.len() }.min(items.len());
+    items.insert(at, it);
+    Some(at)
+}
+
 /// Indices des elements a dessiner, de l'arriere vers l'avant : par calque, puis dans l'ordre de la liste ; calques masques exclus.
 pub fn draw_order(items: &[CoverItem], layers: &[CoverLayer]) -> Vec<usize> {
     let mut v: Vec<usize> = (0..items.len()).filter(|&i| layer_state(layers, items[i].layer).0).collect();
@@ -1576,14 +1562,10 @@ fn a4_page(tw: f64, th: f64, what: &str) -> Result<(f64, f64), String> {
 /// Marge de securite : le texte important reste a au moins cette distance (mm) des bords.
 pub const SAFE_MM: f64 = 3.0;
 
-/// Bords qu'une poignee fait bouger : (horizontal, vertical), chacun `Edges::Both` (deplacement), `Near` (bord gauche ou haut),
-/// `Far` (bord droit ou bas) ou `None`. Poignees : 0 = deplacement, 1..4 = coins (haut gauche, haut droit, bas gauche, bas droit),
-/// 7 = bord gauche, 8 = bord droit, 9 = bord haut, 10 = bord bas (redimensionnements purs, un seul axe).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edges { Both, Near, Far, None }
-
-pub fn handle_edges(handle: u8) -> (Edges, Edges) {
-    use Edges::*;
+/// Bords qu'une poignee fait bouger : (horizontal, vertical). Poignees : 0 = deplacement, 1..4 = coins (haut gauche, haut droit,
+/// bas gauche, bas droit), 7 = bord gauche, 8 = bord droit, 9 = bord haut, 10 = bord bas (redimensionnements purs, un seul axe).
+pub fn handle_edges(handle: u8) -> (crate::arrange::Edges, crate::arrange::Edges) {
+    use crate::arrange::Edges::*;
     match handle {
         0 => (Both, Both),
         1 => (Near, Near),
@@ -1604,82 +1586,29 @@ pub fn is_edge_handle(handle: u8) -> bool { (7..=10).contains(&handle) }
 /// `handle_edges` (seuls les bords qui bougent s'aimantent). Renvoie le rectangle corrige et les lignes (abscisse, ordonnee) sur
 /// lesquelles il s'est aimante.
 pub fn snap_rect(handle: u8, r: (f64, f64, f64, f64), xs: &[f64], ys: &[f64], thr: f64) -> ((f64, f64, f64, f64), Option<f64>, Option<f64>) {
-    let (mut x, mut y, mut w, mut h) = r;
-    let best = |edges: &[f64], lines: &[f64]| -> Option<(f64, f64)> {
-        let mut b: Option<(f64, f64)> = None;
-        for &e in edges { for &l in lines { let d = l - e; if d.abs() <= thr && b.map_or(true, |(bd, _)| d.abs() < (bd).abs()) { b = Some((d, l)); } } }
-        b
-    };
     let (mx, my) = handle_edges(handle);
-    let xe: Vec<f64> = match mx { Edges::Both => vec![x, x + w / 2.0, x + w], Edges::Near => vec![x], Edges::Far => vec![x + w], Edges::None => vec![] };
-    let ye: Vec<f64> = match my { Edges::Both => vec![y, y + h / 2.0, y + h], Edges::Near => vec![y], Edges::Far => vec![y + h], Edges::None => vec![] };
-    let (mut gx, mut gy) = (None, None);
-    if let Some((d, l)) = best(&xe, xs) {
-        match mx { Edges::Both => x += d, Edges::Near => { x += d; w -= d } _ => w += d }
-        gx = Some(l);
-    }
-    if let Some((d, l)) = best(&ye, ys) {
-        match my { Edges::Both => y += d, Edges::Near => { y += d; h -= d } _ => h += d }
-        gy = Some(l);
-    }
+    let ((x, w), gx) = crate::arrange::snap_axis(mx, (r.0, r.2), xs, thr);
+    let ((y, h), gy) = crate::arrange::snap_axis(my, (r.1, r.3), ys, thr);
     if handle != 0 && (w < 1.0 || h < 1.0) { return (r, None, None); }
     ((x, y, w, h), gx, gy)
 }
 
 /// Aligne les elements `sel` (indices) : avec au moins deux elements, par rapport a leur cadre englobant ; avec un seul, par rapport
 /// a la feuille rognee `page` (largeur, hauteur en mm). Repartition : au moins trois elements. Renvoie vrai si quelque chose a bouge.
-pub fn align_cover(items: &mut [CoverItem], sel: &[usize], op: crate::editor::ItemAlign, page: (f64, f64)) -> bool {
+pub fn align_cover(items: &mut [CoverItem], sel: &[usize], op: crate::arrange::ItemAlign, page: (f64, f64)) -> bool {
     // elements tournes : alignes par le rectangle qui les englobe (le cadre suit le meme decalage)
     let angle = |it: &CoverItem| if it.line_ends().is_some() { 0.0 } else { it.rot };
-    if !items.iter().any(|it| crate::rotate::is_rotated(angle(it))) { return align_frames(items, sel, op, page); }
     let bb = |it: &CoverItem| crate::rotate::bbox((it.x, it.y, it.w, it.h), angle(it));
-    let mut boxes: Vec<CoverItem> = items.iter().map(|it| { let mut b = it.clone(); (b.x, b.y, b.w, b.h) = bb(it); b.rot = 0.0; b }).collect();
-    let moved = align_frames(&mut boxes, sel, op, page);
-    let r = |v: f64| (v * 100.0).round() / 100.0;
-    for (it, b) in items.iter_mut().zip(&boxes) {
-        let (bx, by, _, _) = bb(it);
-        if (b.x - bx).abs() > 1e-9 || (b.y - by).abs() > 1e-9 { it.x = r(it.x + b.x - bx); it.y = r(it.y + b.y - by); }
-    }
-    moved
-}
-
-fn align_frames(items: &mut [CoverItem], sel: &[usize], op: crate::editor::ItemAlign, page: (f64, f64)) -> bool {
-    use crate::editor::ItemAlign as A;
-    let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < items.len()).collect();
-    idx.sort_unstable();
-    idx.dedup();
-    if idx.is_empty() { return false; }
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for &i in &idx { let it = &items[i]; x0 = x0.min(it.x); y0 = y0.min(it.y); x1 = x1.max(it.x + it.w); y1 = y1.max(it.y + it.h); }
-    let (rx0, ry0, rx1, ry1) = if idx.len() >= 2 { (x0, y0, x1, y1) } else { (0.0, 0.0, page.0, page.1) };
-    let before: Vec<(f64, f64)> = idx.iter().map(|&i| (items[i].x, items[i].y)).collect();
-    match op {
-        A::Left => idx.iter().for_each(|&i| items[i].x = rx0),
-        A::Right => idx.iter().for_each(|&i| items[i].x = rx1 - items[i].w),
-        A::CenterH => idx.iter().for_each(|&i| items[i].x = (rx0 + rx1 - items[i].w) / 2.0),
-        A::Top => idx.iter().for_each(|&i| items[i].y = ry0),
-        A::Bottom => idx.iter().for_each(|&i| items[i].y = ry1 - items[i].h),
-        A::CenterV => idx.iter().for_each(|&i| items[i].y = (ry0 + ry1 - items[i].h) / 2.0),
-        A::DistributeH | A::DistributeV => {
-            if idx.len() >= 3 {
-                let horiz = op == A::DistributeH;
-                let centre = |it: &CoverItem| if horiz { it.x + it.w / 2.0 } else { it.y + it.h / 2.0 };
-                idx.sort_by(|&a, &b| centre(&items[a]).partial_cmp(&centre(&items[b])).unwrap_or(std::cmp::Ordering::Equal));
-                let (first, last) = (centre(&items[idx[0]]), centre(&items[*idx.last().unwrap()]));
-                let n = (idx.len() - 1) as f64;
-                for (k, &i) in idx.iter().enumerate() {
-                    let c = first + (last - first) * k as f64 / n;
-                    if horiz { items[i].x = c - items[i].w / 2.0; } else { items[i].y = c - items[i].h / 2.0; }
-                }
-            }
-        }
-        A::PageH => { let dx = (page.0 - (x1 - x0)) / 2.0 - x0; idx.iter().for_each(|&i| items[i].x += dx); }
-        A::PageV => { let dy = (page.1 - (y1 - y0)) / 2.0 - y0; idx.iter().for_each(|&i| items[i].y += dy); }
-    }
+    let rotated = items.iter().any(|it| crate::rotate::is_rotated(angle(it)));
+    let mut frames: Vec<_> = items.iter().map(|it| if rotated { bb(it) } else { (it.x, it.y, it.w, it.h) }).collect();
     // arrondi au centieme de mm : l'enregistrement fait de meme
-    for &i in &idx { items[i].x = (items[i].x * 100.0).round() / 100.0; items[i].y = (items[i].y * 100.0).round() / 100.0; }
-    let mut moved = false;
-    for (k, &i) in idx.iter().enumerate() { if (items[i].x, items[i].y) != before[k] { moved = true; } }
+    let r = |v: f64| (v * 100.0).round() / 100.0;
+    let moved = crate::arrange::align(&mut frames, sel, op, page, |f| (f.0, f.1) = (r(f.0), r(f.1)));
+    for (it, f) in items.iter_mut().zip(&frames) {
+        if !rotated { (it.x, it.y) = (f.0, f.1); continue; }
+        let (bx, by, _, _) = bb(it);
+        if (f.0 - bx).abs() > 1e-9 || (f.1 - by).abs() > 1e-9 { it.x = r(it.x + f.0 - bx); it.y = r(it.y + f.1 - by); }
+    }
     moved
 }
 

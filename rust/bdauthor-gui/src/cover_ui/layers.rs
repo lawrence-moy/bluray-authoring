@@ -183,35 +183,24 @@ impl App {
                 layers.push(CoverLayer::new(&trf!("Layer {}", nl + 1)));
                 *active = nl;
             }
-            Some(CoverOp::Remove(l, keep)) if nl > 1 && l < nl => {
-                let items = doc.items_mut();
-                if !keep { items.retain(|it| it.layer != l); }
-                for it in items.iter_mut() {
-                    if it.layer > l { it.layer -= 1; } else if it.layer == l { it.layer = l.saturating_sub(1); }
+            Some(CoverOp::Remove(l, keep)) => {
+                if bdauthor_core::cover::remove_layer(doc.items_mut(), layers, l, keep) {
+                    *active = (*active).min(layers.len() - 1);
+                    self.cover_select_only(None);
+                    self.cover_closed.clear();
                 }
-                layers.remove(l);
-                *active = (*active).min(layers.len() - 1);
-                self.cover_select_only(None);
-                self.cover_closed.clear();
             }
-            Some(CoverOp::MoveItem { from, layer, before }) if from < n && layer < nl => {
-                let items = doc.items_mut();
-                let mut it = items.remove(from);
-                it.layer = layer;
-                let at = match before { Some(j) => if j > from { j - 1 } else { j }, None => items.len() };
-                items.insert(at, it);
-                self.cover_select_only(Some(at));
-                changed = true;
-            }
-            Some(CoverOp::MoveLayer { from, to }) if from < nl && to < nl => {
-                let moved = layers.remove(from);
-                layers.insert(to, moved);
-                for it in doc.items_mut().iter_mut() {
-                    let l = it.layer;
-                    it.layer = if l == from { to } else if from < to && l > from && l <= to { l - 1 } else if from > to && l >= to && l < from { l + 1 } else { l };
+            Some(CoverOp::MoveItem { from, layer, before }) if layer < nl => {
+                if let Some(at) = bdauthor_core::cover::move_item(doc.items_mut(), from, layer, before) {
+                    self.cover_select_only(Some(at));
+                    changed = true;
                 }
-                *active = if *active == from { to } else if from < to && *active > from && *active <= to { *active - 1 } else if from > to && *active >= to && *active < from { *active + 1 } else { *active };
-                self.cover_closed.clear();
+            }
+            Some(CoverOp::MoveLayer { from, to }) => {
+                if bdauthor_core::cover::move_layer(doc.items_mut(), layers, from, to) {
+                    *active = bdauthor_core::cover::moved_index(*active, from, to);
+                    self.cover_closed.clear();
+                }
             }
             _ => {}
         }

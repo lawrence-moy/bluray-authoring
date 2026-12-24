@@ -15,6 +15,7 @@ mod timeline_ui;
 mod burn;
 mod hwenc_ui;
 mod player;
+mod shortcuts;
 mod vumeter;
 mod coherence_ui;
 mod help_ui;
@@ -30,7 +31,8 @@ mod draw_tests;
 
 use crate::i18n::{tr, trf};
 use bdauthor_core::check::Kind;
-use bdauthor_core::editor::{History, PageRef};
+use bdauthor_core::editor::PageRef;
+use bdauthor_core::history::History;
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_core::ffmpeg::Tools;
 use bdauthor_core::model::{ProjectModel, VideoEntry};
@@ -443,7 +445,7 @@ struct App {
     menu: bdauthor_core::editor::MenuId,
     /// video sur laquelle l'apercu du menu pop-up est pose
     popup_preview: usize,
-    history: History,
+    history: History<bdauthor_core::design::Designs>,
     t0: std::time::Instant,
     last_preview: std::time::Instant,
     /// duree du dernier rendu d'apercu (ms)
@@ -557,7 +559,7 @@ struct App {
     cover_closed: HashSet<usize>,
     cover_layer_edit: Option<(usize, String)>,
     /// historique annuler / refaire de (jaquette, etiquette)
-    cover_hist: Option<bdauthor_core::cover::EditHistory<(bdauthor_core::cover::Cover, bdauthor_core::cover::DiscLabel)>>,
+    cover_hist: Option<History<(bdauthor_core::cover::Cover, bdauthor_core::cover::DiscLabel)>>,
     /// redimensionnement / deplacement a la souris en cours
     cover_drag: Option<cover_ui::CoverDrag>,
     /// export PDF en arriere-plan : message final

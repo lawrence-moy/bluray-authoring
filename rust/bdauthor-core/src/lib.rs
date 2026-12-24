@@ -1,5 +1,6 @@
 //! Coeur de bdauthor : pilotage de ffmpeg, puis (en cours de portage depuis Python) fichiers de navigation, muxage et menus.
 pub mod action;
+pub mod arrange;
 pub mod audio;
 pub mod bench;
 pub mod barcode;
@@ -22,6 +23,7 @@ pub mod dts;
 pub mod editor;
 pub mod film;
 pub mod h264check;
+pub mod history;
 pub mod hwenc;
 pub mod framesrc;
 pub mod ig;

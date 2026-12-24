@@ -146,7 +146,7 @@ fn menu_mouse_on_rotated_item() {
 
 #[test]
 fn rotated_items_align_by_their_bounding_box() {
-    use bdauthor_core::editor::{align_items, ItemAlign};
+    use bdauthor_core::{arrange::ItemAlign, editor::align_items};
     let mut a = Item::shape(bdauthor_core::cover::ShapeKind::Rect, 300, 480, 400, 40);
     a.rot = 90.0; // debout : x de 480 a 520
     let b = Item::shape(bdauthor_core::cover::ShapeKind::Rect, 100, 900, 200, 50);

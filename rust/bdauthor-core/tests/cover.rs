@@ -138,7 +138,7 @@ fn pdf_structure() {
 #[test]
 fn history_undo_redo() {
     let mut cur = 0i32;
-    let mut h = EditHistory::new(&cur);
+    let mut h = bdauthor_core::history::History::new(&cur);
     cur = 1; h.observe(&cur, 1000);
     cur = 2; h.observe(&cur, 1100); // fusionne avec la precedente
     cur = 5; h.observe(&cur, 5000);
@@ -276,7 +276,7 @@ fn snapping_and_alignment() {
     // trop loin : rien ne change
     assert_eq!(snap_rect(0, (10.0, 10.0, 5.0, 5.0), &[100.0], &[100.0], 1.0), ((10.0, 10.0, 5.0, 5.0), None, None));
     // alignement
-    use bdauthor_core::editor::ItemAlign;
+    use bdauthor_core::arrange::ItemAlign;
     let mut items = vec![CoverItem::text("a", 10.0, 5.0, 20.0, 10.0, 12.0), CoverItem::text("b", 50.0, 30.0, 10.0, 10.0, 12.0), CoverItem::text("c", 100.0, 60.0, 30.0, 10.0, 12.0)];
     assert!(align_cover(&mut items, &[0, 1, 2], ItemAlign::Left, (272.0, 148.0)));
     assert!(items.iter().all(|i| i.x == 10.0));
@@ -652,7 +652,8 @@ fn text_decor_carries_exact_size_and_width() {
 
 #[test]
 fn edge_handles_resize_one_axis_and_snap_only_that_edge() {
-    use bdauthor_core::cover::{handle_edges, is_edge_handle, snap_rect, Edges};
+    use bdauthor_core::cover::{handle_edges, is_edge_handle, snap_rect};
+    use bdauthor_core::arrange::Edges;
     assert_eq!(handle_edges(8), (Edges::Far, Edges::None));
     assert_eq!(handle_edges(9), (Edges::None, Edges::Near));
     assert!(is_edge_handle(7) && is_edge_handle(10) && !is_edge_handle(4) && !is_edge_handle(0));
@@ -747,7 +748,7 @@ fn jewel_case_geometry_layout_json_and_a4() {
 #[test]
 fn history_checkpoint_starts_a_new_step() {
     let mut s = String::from("a");
-    let mut h = EditHistory::new(&s);
+    let mut h = bdauthor_core::history::History::new(&s);
     // frappes rapprochees : une seule etape
     s.push('b'); h.observe(&s, 1000);
     s.push('c'); h.observe(&s, 1200);
@@ -828,4 +829,41 @@ fn chapter_table_video_follows_swaps_and_removals() {
     assert_eq!(vid(&m), Some(0));
     m.remove_video(0);
     assert_eq!(vid(&m), None);
+}
+
+#[test]
+fn layers_are_moved_and_removed_with_their_items() {
+    use bdauthor_core::cover::{move_item, move_layer, remove_layer};
+    let start = || {
+        let items: Vec<CoverItem> = [("a", 0), ("b", 1), ("c", 2), ("d", 1)].iter()
+            .map(|&(n, l)| CoverItem { layer: l, name: n.into(), ..CoverItem::text(n, 0.0, 0.0, 10.0, 10.0, 10.0) }).collect();
+        (items, vec![CoverLayer::new("0"), CoverLayer::new("1"), CoverLayer::new("2")])
+    };
+    // (nom de l'element, nom de son calque), dans l'ordre de la liste
+    let show = |items: &[CoverItem], layers: &[CoverLayer]| items.iter().map(|i| format!("{}{}", i.name, layers[i.layer].name)).collect::<Vec<_>>().join(" ");
+
+    let (mut i, mut l) = start();
+    assert!(move_layer(&mut i, &mut l, 0, 2));
+    assert_eq!((l[2].name.as_str(), show(&i, &l).as_str()), ("0", "a0 b1 c2 d1"));
+    assert!(move_layer(&mut i, &mut l, 2, 0));
+    assert_eq!((i, l), start());
+
+    let (mut i, mut l) = start();
+    assert!(remove_layer(&mut i, &mut l, 1, true));
+    assert_eq!(show(&i, &l), "a0 b0 c2 d0");
+    assert!(remove_layer(&mut i, &mut l, 0, true));
+    assert_eq!(show(&i, &l), "a2 b2 c2 d2");
+    assert!(!remove_layer(&mut i, &mut l, 0, false), "le dernier calque reste");
+    let (mut i, mut l) = start();
+    assert!(remove_layer(&mut i, &mut l, 1, false));
+    assert_eq!(show(&i, &l), "a0 c2");
+
+    let (mut i, l) = start();
+    assert_eq!(move_item(&mut i, 0, 1, Some(3)), Some(2));
+    assert_eq!(show(&i, &l), "b1 c2 a1 d1");
+    assert_eq!(move_item(&mut i, 3, 2, Some(1)), Some(1));
+    assert_eq!(show(&i, &l), "b1 d2 c2 a1");
+    assert_eq!(move_item(&mut i, 0, 0, None), Some(3));
+    assert_eq!(show(&i, &l), "d2 c2 a1 b0");
+    assert_eq!(move_item(&mut i, 9, 0, None), None);
 }

@@ -77,7 +77,9 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
    - [x] Éditeur de jaquette (`cover_ui`) : `sheet` (feuille et gestes ; `SheetView` : mm ↔ écran), `item` (une fonction par type
      d'élément), `layers` (liste des calques, actions appliquées après le dessin).
    - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
-   - [ ] Éditeurs de menus et de jaquette : partager l'historique (`editor::History` / `cover::EditHistory`), puis calques et aimantation.
+   - [x] Éditeurs de menus et de jaquette : historique (`history.rs`), aimantation et alignement (`arrange.rs`, pixels ou mm) et
+     raccourcis (`shortcuts.rs`) communs. Calques : modèles volontairement distincts (identifiants / rangs, enregistrés dans les
+     projets) ; les opérations de la jaquette sont passées dans `cover.rs`, testées.
    - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin).
 
 Au fil de l'eau :

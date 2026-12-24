@@ -695,7 +695,7 @@ impl App {
                     let st = self.cover_grid_mm.max(0.1);
                     let g = |v: f64| (v / st).round() * st;
                     let (left, right, top, bottom) = (nx, nx + nw, ny, ny + nh);
-                    use bdauthor_core::cover::Edges;
+                    use bdauthor_core::arrange::Edges;
                     let (ex, ey) = bdauthor_core::cover::handle_edges(d.handle);
                     if snapped.0.is_none() {
                         match ex { Edges::Both => nx = g(nx), Edges::Near => { nx = g(left); nw = (right - nx).max(MIN_MM); } Edges::Far => { nw = (g(right) - nx).max(MIN_MM); } Edges::None => {} }

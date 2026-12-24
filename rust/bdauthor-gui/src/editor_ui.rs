@@ -2,7 +2,8 @@
 use crate::i18n::{tr, trf};
 use crate::App;
 use bdauthor_core::design::{Align, Item, Kind, NavAction, NavLink, PageDesign, SlotReturn, Target};
-use bdauthor_core::editor::{MenuId, sim_buttons, align_items, add_layer, ItemAlign, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, dragged_rotated, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
+use bdauthor_core::arrange::ItemAlign;
+use bdauthor_core::editor::{MenuId, sim_buttons, align_items, add_layer, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, dragged_rotated, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
 use bdauthor_core::ffmpeg::{extract_thumbnail_rgba, probe, Tools};
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_render::{cover_resize, PreviewSlot};
@@ -839,19 +840,12 @@ impl App {
         if self.mode != crate::Mode::MiseEnPage || self.running() || self.drag.is_some() || ctx.wants_keyboard_input() {
             return;
         }
-        use egui::Modifiers;
-        let redo = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y));
-        let undo = !redo && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
-        if redo { self.redo_action(); }
-        if undo { self.undo_action(); }
-        // copier / couper / coller : egui les transmet en evenements Copy / Cut / Paste (et non en touches)
-        let (copy, cut, paste) = ctx.input_mut(|i| {
-            let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
-            let copy = has(i, |e| matches!(e, egui::Event::Copy)) || i.consume_key(Modifiers::COMMAND, Key::C);
-            let cut = has(i, |e| matches!(e, egui::Event::Cut)) || i.consume_key(Modifiers::COMMAND, Key::X);
-            let paste = has(i, |e| matches!(e, egui::Event::Paste(t) if t == CLIP_MARK)) || i.consume_key(Modifiers::COMMAND, Key::V);
-            (copy, cut, paste)
-        });
+        match crate::shortcuts::undo_redo(ctx) {
+            Some(true) => self.redo_action(),
+            Some(false) => self.undo_action(),
+            None => {}
+        }
+        let (copy, cut, paste) = crate::shortcuts::clipboard(ctx, CLIP_MARK);
         if copy || cut {
             self.copy_selection(cut);
             // egui-winit ne transmet « coller » que si le presse-papiers systeme contient du texte : on y depose un marqueur

@@ -1,5 +1,6 @@
 //! Logique de l'editeur de mise en page, independante de l'interface : liste des pages, selection a la souris,
 //! deplacement et redimensionnement avec aimantation, reprise d'un decor sur d'autres pages.
+use crate::arrange::ItemAlign;
 use crate::trf;
 use crate::action::{button_action, slot_return, ButtonAction, Place};
 use crate::design::{Designs, Item, Kind, Layer, NavAction, PageDesign, Popup, Target, PLANE};
@@ -417,25 +418,11 @@ pub fn snap_lines<'a>(others: impl Iterator<Item = &'a Item>) -> (Vec<i32>, Vec<
 /// centre ; en redimensionnement, les seuls bords que la poignee deplace. Taille minimale `min`. Rend le rectangle et les lignes
 /// (abscisse, ordonnee) sur lesquelles il s'est aimante.
 pub fn snap_item_rect(handle: Handle, r: (i32, i32, i32, i32), xs: &[i32], ys: &[i32], thr: i32, min: i32) -> ((i32, i32, i32, i32), Option<i32>, Option<i32>) {
-    let (mut x, mut y, mut w, mut h) = r;
-    let best = |edges: &[i32], lines: &[i32]| -> Option<(i32, i32)> {
-        let mut b: Option<(i32, i32)> = None;
-        for &e in edges { for &l in lines { let d = l - e; if d.abs() <= thr && b.map_or(true, |(bd, _)| d.abs() < bd.abs()) { b = Some((d, l)); } } }
-        b
-    };
+    use crate::arrange::{snap_axis, Edges};
     let (ml, mr, mt, mb) = handle.edges();
-    let body = handle == Handle::Body;
-    let xe: Vec<i32> = if body { vec![x, x + w / 2, x + w] } else if ml { vec![x] } else if mr { vec![x + w] } else { vec![] };
-    let ye: Vec<i32> = if body { vec![y, y + h / 2, y + h] } else if mt { vec![y] } else if mb { vec![y + h] } else { vec![] };
-    let (mut gx, mut gy) = (None, None);
-    if let Some((d, l)) = best(&xe, xs) {
-        if body { x += d } else if ml { x += d; w -= d } else { w += d }
-        gx = Some(l);
-    }
-    if let Some((d, l)) = best(&ye, ys) {
-        if body { y += d } else if mt { y += d; h -= d } else { h += d }
-        gy = Some(l);
-    }
+    let edges = |near: bool, far: bool| if handle == Handle::Body { Edges::Both } else if near { Edges::Near } else if far { Edges::Far } else { Edges::None };
+    let ((x, w), gx) = snap_axis(edges(ml, mr), (r.0, r.2), xs, thr);
+    let ((y, h), gy) = snap_axis(edges(mt, mb), (r.1, r.3), ys, thr);
     if w < min || h < min { return (r, None, None); }
     ((x, y, w, h), gx, gy)
 }
@@ -590,61 +577,6 @@ pub fn add_page_in(m: &mut ProjectModel, menu: MenuId) -> usize {
     d.name = format!("Page {}", k + 1);
     pages.push(d);
     k
-}
-
-// ------------------------------------------------------------------ annuler / refaire
-/// Historique des mises en page (annuler / refaire). `observe` est appele a chaque image : il detecte tout changement
-/// et l'enregistre ; les changements rapproches (< `merge_ms`, par exemple des fleches du clavier ou une saisie de texte) forment une seule etape.
-#[derive(Debug, Clone, Default)]
-pub struct History {
-    undo: Vec<Designs>,
-    redo: Vec<Designs>,
-    last: Designs,
-    last_ms: u64,
-}
-
-impl History {
-    const LIMIT: usize = 200;
-    const MERGE_MS: u64 = 600;
-
-    /// Repart de `cur` avec un historique vide (ouverture de projet, deplacement ou suppression de video...).
-    pub fn reset(&mut self, cur: &Designs) {
-        self.undo.clear();
-        self.redo.clear();
-        self.last = cur.clone();
-        self.last_ms = 0;
-    }
-    /// A appeler a chaque image, sauf pendant un glissement (qui ne forme alors qu'une seule etape).
-    pub fn observe(&mut self, cur: &Designs, now_ms: u64) {
-        if *cur == self.last { return; }
-        let merge = !self.undo.is_empty() && now_ms.saturating_sub(self.last_ms) < Self::MERGE_MS && self.redo.is_empty();
-        if !merge {
-            self.undo.push(self.last.clone());
-            if self.undo.len() > Self::LIMIT { self.undo.remove(0); }
-        }
-        self.redo.clear();
-        self.last = cur.clone();
-        self.last_ms = now_ms;
-    }
-    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
-    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
-    /// Annule la derniere etape ; `cur` doit avoir ete observe juste avant.
-    pub fn undo(&mut self, cur: &mut Designs) -> bool {
-        let Some(prev) = self.undo.pop() else { return false };
-        self.redo.push(cur.clone());
-        *cur = prev;
-        self.last = cur.clone();
-        self.last_ms = 0;
-        true
-    }
-    pub fn redo(&mut self, cur: &mut Designs) -> bool {
-        let Some(next) = self.redo.pop() else { return false };
-        self.undo.push(cur.clone());
-        *cur = next;
-        self.last = cur.clone();
-        self.last_ms = 0;
-        true
-    }
 }
 
 // ------------------------------------------------------------------ simulation de la telecommande
@@ -828,90 +760,21 @@ pub fn ensure_pages(m: &mut ProjectModel, durations: &HashMap<String, f64>) -> R
     Ok(true)
 }
 
-/// Operation d'alignement de plusieurs elements (ou d'un seul, par rapport a la page).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemAlign {
-    Left,
-    CenterH,
-    Right,
-    Top,
-    CenterV,
-    Bottom,
-    /// repartit les centres a intervalles egaux entre les deux elements les plus eloignes (3 elements ou plus)
-    DistributeH,
-    DistributeV,
-    /// centre l'ensemble (son cadre englobant) sur la page, horizontalement / verticalement
-    PageH,
-    PageV,
-}
-
 /// Aligne les elements `sel` de `items`. Avec au moins deux elements, la reference est leur cadre englobant ; avec un seul, c'est la
 /// page (1920x1080). Les elements restent dans la page. Renvoie vrai si quelque chose a bouge.
-pub fn align_items(items: &mut [crate::design::Item], sel: &[usize], op: ItemAlign) -> bool {
+pub fn align_items(items: &mut [Item], sel: &[usize], op: ItemAlign) -> bool {
     // elements tournes : alignes par le rectangle qui les englobe (le cadre suit le meme decalage)
-    if !items.iter().any(|it| it.is_rotated()) { return align_frames(items, sel, op); }
-    let mut boxes: Vec<crate::design::Item> = items.iter().map(|it| { let mut b = it.clone(); (b.x, b.y, b.w, b.h) = it.bbox(); b.rot = 0.0; b }).collect();
-    let moved = align_frames(&mut boxes, sel, op);
-    for (it, b) in items.iter_mut().zip(&boxes) {
+    let mut frames: Vec<_> = items.iter().map(|it| it.bbox()).collect();
+    let moved = crate::arrange::align(&mut frames, sel, op, PLANE, |f| {
+        f.0 = f.0.clamp(0, (PLANE.0 - f.2).max(0));
+        f.1 = f.1.clamp(0, (PLANE.1 - f.3).max(0));
+    });
+    for (it, f) in items.iter_mut().zip(&frames) {
         let (bx, by, _, _) = it.bbox();
-        it.x += b.x - bx;
-        it.y += b.y - by;
+        it.x += f.0 - bx;
+        it.y += f.1 - by;
     }
     moved
-}
-
-fn align_frames(items: &mut [crate::design::Item], sel: &[usize], op: ItemAlign) -> bool {
-    let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < items.len()).collect();
-    idx.sort_unstable();
-    idx.dedup();
-    if idx.is_empty() {
-        return false;
-    }
-    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for &i in &idx {
-        let it = &items[i];
-        x0 = x0.min(it.x);
-        y0 = y0.min(it.y);
-        x1 = x1.max(it.x + it.w);
-        y1 = y1.max(it.y + it.h);
-    }
-    let (rx0, ry0, rx1, ry1) = if idx.len() >= 2 { (x0, y0, x1, y1) } else { (0, 0, 1920, 1080) };
-    let before: Vec<(i32, i32)> = idx.iter().map(|&i| (items[i].x, items[i].y)).collect();
-    match op {
-        ItemAlign::Left => idx.iter().for_each(|&i| items[i].x = rx0),
-        ItemAlign::Right => idx.iter().for_each(|&i| items[i].x = rx1 - items[i].w),
-        ItemAlign::CenterH => idx.iter().for_each(|&i| items[i].x = (rx0 + rx1 - items[i].w) / 2),
-        ItemAlign::Top => idx.iter().for_each(|&i| items[i].y = ry0),
-        ItemAlign::Bottom => idx.iter().for_each(|&i| items[i].y = ry1 - items[i].h),
-        ItemAlign::CenterV => idx.iter().for_each(|&i| items[i].y = (ry0 + ry1 - items[i].h) / 2),
-        ItemAlign::DistributeH | ItemAlign::DistributeV => {
-            if idx.len() >= 3 {
-                let horiz = op == ItemAlign::DistributeH;
-                let centre = |it: &crate::design::Item| if horiz { it.x * 2 + it.w } else { it.y * 2 + it.h };
-                idx.sort_by_key(|&i| centre(&items[i]));
-                let (first, last) = (centre(&items[idx[0]]), centre(&items[*idx.last().unwrap()]));
-                let n = idx.len() as i32 - 1;
-                for (k, &i) in idx.iter().enumerate() {
-                    let c = first + (last - first) * k as i32 / n; // double du centre
-                    if horiz { items[i].x = (c - items[i].w) / 2; } else { items[i].y = (c - items[i].h) / 2; }
-                }
-            }
-        }
-        ItemAlign::PageH => {
-            let dx = (1920 - (x1 - x0)) / 2 - x0;
-            idx.iter().for_each(|&i| items[i].x += dx);
-        }
-        ItemAlign::PageV => {
-            let dy = (1080 - (y1 - y0)) / 2 - y0;
-            idx.iter().for_each(|&i| items[i].y += dy);
-        }
-    }
-    for &i in &idx {
-        let it = &mut items[i];
-        it.x = it.x.clamp(0, (1920 - it.w).max(0));
-        it.y = it.y.clamp(0, (1080 - it.h).max(0));
-    }
-    idx.iter().zip(&before).any(|(&i, b)| (items[i].x, items[i].y) != *b)
 }
 
 // ------------------------------------------------------------------ recadrage d'une image

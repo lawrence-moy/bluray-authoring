@@ -1,5 +1,6 @@
 use bdauthor_core::design::*;
 use bdauthor_core::action::ButtonAction;
+use bdauthor_core::history::History;
 use bdauthor_core::editor::*;
 
 
