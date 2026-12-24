@@ -2759,3 +2759,22 @@ fn page_bg_ui(ui: &mut egui::Ui, bg: &mut bdauthor_core::design::PageBg, pick: &
     crate::help(ui, tr("Each page with a different background has its own clip on the disc (encoded once, then cached)."));
     *bg != before
 }
+
+impl App {
+    /// Onglet « Mise en page » : arborescence et inspecteur a gauche, apercu au centre.
+    pub(crate) fn layout_screen(&mut self, ctx: &egui::Context, busy: bool) {
+        // panneau de gauche : arborescence en haut, details de l'element selectionne en dessous (separation reglable)
+        let h = ctx.screen_rect().height();
+        egui::SidePanel::left("pages").resizable(true).default_width(400.0).show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("inspecteur").resizable(true).default_height(h * 0.45).min_height(120.0).show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("defil_inspecteur").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| self.inspector_ui(ui));
+                });
+            });
+            self.page_list_ui(ui);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_enabled_ui(!busy, |ui| self.layout_central(ui, ctx));
+        });
+    }
+}

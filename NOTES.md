@@ -67,11 +67,14 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
    - [x] `simulation` (cœur) : écran affiché et suite d'un bouton (`Screen::after`), testé sans l'interface. `sim_ui` : touche P,
      fermeture automatique ; `App::menu` passe au pop-up tant qu'il est ouvert.
 5. **Interface**, petit à petit, quand on y touche
-   - [ ] `App::update` (890 lignes), `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : une fonction par
-     fenêtre ou panneau.
+   - [x] `App::update` (890 lignes) : `App::draw` n'est plus qu'un sommaire ; un module par fenêtre ou panneau (`menu_ui`,
+     `windows_ui`, `settings_ui`, `project_ui`, `build_ui`, `videos_ui`), code déplacé tel quel (24/12/2026).
+   - [x] `draw_tests` : chaque onglet et chaque fenêtre dessinés sans fenêtre système (`egui::Context::run`). Les tests ne lisent ni
+     n'écrivent les réglages de l'utilisateur (`Config::path` vaut `None`).
+   - [ ] `layout_central` et `inspector_ui` (647 chacune), `sheet_central` (593) : même découpage.
    - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
    - [ ] Éditeurs de menus et de jaquette : partager l'historique (`editor::History` / `cover::EditHistory`), puis calques et aimantation.
-   - [ ] Déplacer la logique vers le cœur pour la tester (aucun test sur les 11 000 lignes de l'interface).
+   - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin).
 
 Au fil de l'eau :
 - [ ] Erreurs : beaucoup de `Result<_, String>` dans le cœur ; préférer un type d'erreur. Certains messages (`ParseError`) sont en
