@@ -141,7 +141,10 @@ Troisième recherche (fenêtres audio, sous-titres et chapitres), corrigés :
 - [x] Fermer l'éditeur de chapitres par la croix demande quoi faire des modifications.
 - [x] Simulateur : lancement automatique d'une page (`simulation::auto_launch`), avec le temps restant ; délai réglé, sans l'arrondi du
   disque aux passages du fond.
-- Reste : conversion ICC pas relue en détail.
+- [x] Conversion CMJN comparée à LittleCMS sur quatre vrais profils : compensation du point noir (`Profile::black_point`, méthode
+  d'Adobe ; sans elle les ombres étaient bouchées en colorimétrie relative), interpolation tétraédrique sauf en entrée Lab (gris sans
+  teinte), description de profil trop courte, intention de sortie « Custom » sans registre, pas de PDF/X-1a avec un profil ICC v4
+  (PDF 1.7 simple). Pas vérifié : conformité PDF/X avec un vrai contrôleur, profils européens (ISO Coated, PSO Coated).
 
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 

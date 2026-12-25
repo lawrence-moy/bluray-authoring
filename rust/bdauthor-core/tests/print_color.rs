@@ -176,6 +176,39 @@ fn cmyk_conversion_follows_the_profile() {
     }
 }
 
+/// Imprimeur dont le noir a la clarte L* = 20 : table colorimetrique exacte (tout ce qui est plus sombre y sort en noir plein), table
+/// perceptuelle qui comprime deja les ombres.
+#[test]
+fn dark_tones_stay_distinct() {
+    let y0 = lab_xyz([20.0, 0.0, 0.0])[1];
+    let dec = |x: &[f64]| [x[0] * 65535.0 / 65280.0 * 100.0, x[1] * 65535.0 / 256.0 - 128.0, x[2] * 65535.0 / 256.0 - 128.0];
+    let exact = mft2(3, 4, 33, &|x| {
+        let v = lab_xyz(dec(x));
+        to_cmyk(xyz_rgb([0, 1, 2].map(|i| (v[i] - W[i] * y0) / (1.0 - y0))).map(|v| v.clamp(0.0, 1.0))).to_vec()
+    });
+    let a2b = mft2(4, 3, 17, &|x| {
+        let v = rgb_xyz(from_cmyk([x[0], x[1], x[2], x[3]]));
+        let lab = xyz_lab([0, 1, 2].map(|i| v[i] * (1.0 - y0) + W[i] * y0));
+        vec![lab[0] / 100.0 * 65280.0 / 65535.0, (lab[1] + 128.0) * 256.0 / 65535.0, (lab[2] + 128.0) * 256.0 / 65535.0]
+    });
+    let squeezed = mft2(3, 4, 33, &|x| lab_cmyk(dec(x)));
+    let p = Arc::new(Profile::parse(profile(vec![(b"A2B0", a2b.clone()), (b"A2B1", a2b), (b"B2A0", squeezed), (b"B2A1", exact)], "Noir gris")).unwrap());
+    for intent in Intent::ALL {
+        let t = CmykTransform::new(Some(p.clone()), intent);
+        let k: Vec<u8> = [0u8, 8, 16, 24, 32, 48, 64, 128, 255].iter().map(|&g| t.convert([g; 3])[3]).collect();
+        assert!(k.windows(2).all(|w| w[0] > w[1]), "{intent:?} : ombres bouchees {k:?}");
+        assert!(k[0] > 240 && k[8] < 3, "{intent:?} : {k:?}");
+        // la table perceptuelle n'est pas comprimee une seconde fois
+        if intent == Intent::Perceptual { for (g, k) in [(64u8, k[6]), (128, k[7])] { assert!((k as i32 - (255 - g as i32)).abs() < 8, "{g} -> {k}"); } }
+    }
+}
+
+#[test]
+fn greys_without_profile_use_black_only() {
+    let t = CmykTransform::new(None, Intent::Perceptual);
+    for g in 0..=255u8 { assert_eq!(t.convert([g; 3]), [0, 0, 0, 255 - g]); }
+}
+
 #[test]
 fn rejects_bad_profiles() {
     assert!(Profile::parse(vec![0; 50]).is_err());
@@ -187,6 +220,12 @@ fn rejects_bad_profiles() {
     std::fs::write(dir.join("rgb.icc"), &rgb).unwrap();
     assert!(icc::load_cmyk(&dir.join("rgb.icc")).is_err());
     assert!(icc::load_cmyk(&dir.join("absent.icc")).is_err());
+    // description « text » trop courte : ignoree
+    let mut short = v2_profile();
+    let at = u32::from_be_bytes(short[136..140].try_into().unwrap()) as usize;
+    short[at..at + 4].copy_from_slice(b"text");
+    short[140..144].copy_from_slice(&6u32.to_be_bytes());
+    assert_eq!(Profile::parse(short).unwrap().description, "");
     // tronque
     let v = v2_profile();
     assert!(Profile::parse(v[..v.len() / 2].to_vec()).is_err());
@@ -237,10 +276,16 @@ fn pdf_cmyk_with_profile_is_pdfx1a() {
     let text = String::from_utf8_lossy(&pdf).into_owned();
     assert!(text.starts_with("%PDF-1.3"));
     for k in ["/ColorSpace /DeviceCMYK", "/GTS_PDFXVersion (PDF/X-1:2001)", "/GTS_PDFXConformance (PDF/X-1a:2001)", "/OutputIntents [8 0 R]", "/S /GTS_PDFX",
-        "/OutputConditionIdentifier (Test CMYK v2)", "/DestOutputProfile 7 0 R", "/N 4 /Alternate /DeviceCMYK", "/Trapped /False", "/ID [<", "/CreationDate (D:", "0 0 0 1 K", "/TrimBox"] {
+        "/OutputCondition (Test CMYK v2) /OutputConditionIdentifier (Custom)", "/DestOutputProfile 7 0 R", "/N 4 /Alternate /DeviceCMYK", "/Trapped /False", "/ID [<", "/CreationDate (D:", "0 0 0 1 K", "/TrimBox"] {
         assert!(text.contains(k), "absent : {k}");
     }
-    assert!(!text.contains(" RG ") && !text.contains("DeviceRGB"));
+    assert!(!text.contains(" RG ") && !text.contains("DeviceRGB") && !text.contains("RegistryName"));
+    // profil ICC v4 : inconnu de PDF/X-1a, le PDF ne s'en reclame pas mais garde le profil
+    let mut v4 = v4_profile();
+    v4[8] = 4;
+    let t4 = CmykTransform::new(Some(Arc::new(Profile::parse(v4).unwrap())), Intent::Relative);
+    let p4 = String::from_utf8_lossy(&c.to_pdf_color(&sheet, "t", &ColorOut::Cmyk(Arc::new(t4)))).into_owned();
+    assert!(p4.starts_with("%PDF-1.7") && p4.contains("/DestOutputProfile 7 0 R") && p4.contains("/OutputIntents") && !p4.contains("GTS_PDFXVersion"));
     let raw = image_stream(&pdf);
     assert_eq!(raw.len(), (sheet.width * sheet.height * 4) as usize);
     let p0 = sheet.pixel(0, 0);

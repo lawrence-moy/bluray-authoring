@@ -835,7 +835,10 @@ impl App {
                 match self.print_output() {
                     Ok((ColorOut::Cmyk(t), proof)) => {
                         match t.profile() {
-                            Some(p) => { ui.label(egui::RichText::new(trf!("Profile: {}", p.name())).weak()); }
+                            Some(p) => {
+                                ui.label(egui::RichText::new(trf!("Profile: {}", p.name())).weak());
+                                if p.version() >= 4 { ui.label(egui::RichText::new(tr("ICC v4 profile: the PDF will be plain CMYK, not PDF/X-1a, which requires a v2 profile.")).weak()); }
+                            }
                             None => { ui.colored_label(Color32::from_rgb(220, 150, 40), tr("Without a profile, the conversion is only approximate: ask your printer for their ICC profile (for example ISO Coated v2 / PSO Coated v3 for European offset, GRACoL or SWOP in North America).")); }
                         }
                         ui.add_enabled_ui(proof.is_some(), |ui| {

@@ -137,22 +137,38 @@ impl Curve {
     }
 }
 
+/// Interpolation tetraedrique dans un cube : poids et sommet (0 ou 1 par axe) des quatre points du tetraedre qui contient `f`. La
+/// diagonale du cube en est une arete : un gris ne depend que de points gris, il ne prend pas la teinte des couleurs voisines.
+fn tetrahedron(f: [f64; 3]) -> [(f64, [usize; 3]); 4] {
+    let mut o = [0usize, 1, 2];
+    o.sort_by(|&a, &b| f[b].total_cmp(&f[a]));
+    let mut p = [(1.0 - f[o[0]], [0; 3]); 4];
+    for k in 0..3 {
+        p[k + 1].1 = p[k].1;
+        p[k + 1].1[o[k]] = 1;
+        p[k + 1].0 = f[o[k]] - if k < 2 { f[o[k + 1]] } else { 0.0 };
+    }
+    p
+}
+
 /// Table multidimensionnelle : `grid[k]` points sur l'entree k (la premiere varie le plus lentement), `out` sorties par point.
 #[derive(Clone, Debug)]
 struct Clut {
     grid: Vec<usize>,
     out: usize,
     data: Vec<f64>,
+    /// interpolation lineaire sur toutes les entrees : table qui part du Lab, ou les gris ne sont pas sur la diagonale
+    linear: bool,
 }
 
 impl Clut {
     fn new(grid: Vec<usize>, out: usize, data: Vec<f64>) -> Result<Clut, String> {
         let n: usize = grid.iter().product::<usize>() * out;
         if grid.iter().any(|&g| g == 0) || data.len() != n { return Err(bad()); }
-        Ok(Clut { grid, out, data })
+        Ok(Clut { grid, out, data, linear: false })
     }
 
-    /// Interpolation multilineaire (2^n sommets).
+    /// Interpolation tetraedrique sur les trois dernieres entrees (voir `tetrahedron`), lineaire sur les precedentes (sur toutes si `linear`).
     fn eval(&self, x: &[f64], y: &mut [f64]) {
         let n = self.grid.len();
         let mut idx = [0usize; 8];
@@ -172,17 +188,23 @@ impl Clut {
             frac[k] = p - i as f64;
         }
         for v in y.iter_mut().take(self.out) { *v = 0.0; }
-        for corner in 0..(1usize << n) {
+        let lead = if self.linear { n } else { n.saturating_sub(3) };
+        for corner in 0..(1usize << lead) {
             let mut w = 1.0;
             let mut off = 0;
-            for k in 0..n {
+            for k in 0..lead {
                 let bit = (corner >> k) & 1;
                 w *= if bit == 1 { frac[k] } else { 1.0 - frac[k] };
-                if w == 0.0 { break; }
                 off += (idx[k] + bit) * stride[k];
             }
             if w == 0.0 { continue; }
-            for o in 0..self.out { y[o] += w * self.data[off + o]; }
+            let mut f = [0f64; 3];
+            f[..n - lead].copy_from_slice(&frac[lead..n]);
+            for (tw, bits) in tetrahedron(f) {
+                if tw == 0.0 { continue; }
+                let at = off + (lead..n).map(|k| (idx[k] + bits[k - lead]) * stride[k]).sum::<usize>();
+                for o in 0..self.out { y[o] += w * tw * self.data[at + o]; }
+            }
         }
     }
 }
@@ -272,8 +294,15 @@ fn is_identity(m: &[f64; 12]) -> bool {
     (0..9).all(|i| (m[i] - if i % 4 == 0 { 1.0 } else { 0.0 }).abs() < 1e-6) && m[9..].iter().all(|v| v.abs() < 1e-6)
 }
 
-/// Lit une table `mft1`, `mft2`, `mAB ` ou `mBA ` ; `pcs_in` : l'entree est l'espace de connexion (table B2A), `xyz` : ce PCS est XYZ.
+/// Table d'un profil (voir `read_pipeline`), avec l'interpolation qui convient a son entree.
 fn pipeline_at(d: &[u8], pcs_in: bool, xyz: bool) -> Result<Pipeline, String> {
+    let mut p = read_pipeline(d, pcs_in, xyz)?;
+    for s in &mut p.stages { if let Stage::Clut(c) = s { c.linear = pcs_in && !xyz; } }
+    Ok(p)
+}
+
+/// Lit une table `mft1`, `mft2`, `mAB ` ou `mBA ` ; `pcs_in` : l'entree est l'espace de connexion (table B2A), `xyz` : ce PCS est XYZ.
+fn read_pipeline(d: &[u8], pcs_in: bool, xyz: bool) -> Result<Pipeline, String> {
     let kind = sig(d, 0)?;
     let (inp, out) = (u8_at(d, 8)? as usize, u8_at(d, 9)? as usize);
     if !(1..=8).contains(&inp) || !(1..=8).contains(&out) { return Err(bad()); }
@@ -415,8 +444,70 @@ impl Profile {
         self.a2b[1].as_ref().or(self.a2b[0].as_ref()).or_else(|| self.a2b.iter().flatten().next())
     }
 
+    /// Version majeure du format ICC (2 ou 4).
+    pub fn version(&self) -> u8 { self.bytes[8] }
+
+    /// Clarte L* rendue par l'imprimeur quand on demande le gris de clarte `l` avec la table `fwd`.
+    fn printed(fwd: &Pipeline, back: &Pipeline, l: f64) -> f64 {
+        let k = fwd.eval(&encode_pcs(lab_to_xyz([l, 0.0, 0.0]), fwd.pcs));
+        let v = back.eval(&k[..4]);
+        xyz_to_lab(decode_pcs([v[0], v[1], v[2]], back.pcs))[0]
+    }
+
+    /// Clarte du point noir de la table de l'intention : ce qui est plus sombre y sort uniforme, il faut donc y remonter le noir de
+    /// l'image. 0 pour une table qui comprime deja les ombres (perceptuelle habituelle). Methode publiee par Adobe : courbe des gris
+    /// demandes et obtenus, prolongee depuis les ombres par une parabole.
+    fn black_point(&self, intent: Intent) -> f64 {
+        // v4 : le noir de l'intention perceptuelle est fixe par la norme
+        if intent == Intent::Perceptual && self.version() >= 4 && self.b2a[0].is_some() { return xyz_to_lab([0.00336, 0.003_473_1, 0.00287])[0]; }
+        let (Some(fwd), Some(back)) = (self.to_device(intent), self.to_pcs()) else { return 0.0 };
+        let relative = intent == Intent::Relative;
+        let asked: Vec<f64> = (0..256).map(|i| i as f64 * 100.0 / 255.0).collect();
+        let mut got: Vec<f64> = asked.iter().map(|&l| Self::printed(fwd, back, l)).collect();
+        for i in (0..255).rev() { got[i] = got[i].min(got[i + 1]); }
+        let (lo, hi) = (got[0], got[255]);
+        if hi - lo < 1.0 { return 0.0; }
+        // table exacte hors des ombres : le noir est celui que donne la table perceptuelle
+        if relative && asked.iter().zip(&got).all(|(a, g)| *a <= lo + 0.2 * (hi - lo) || (a - g).abs() < 4.0) {
+            return self.to_device(Intent::Perceptual).map_or(lo, |p| Self::printed(p, back, 0.0)).clamp(0.0, 50.0);
+        }
+        let range = if relative { 0.1..0.5 } else { 0.03..0.25 };
+        let pts: Vec<(f64, f64)> = asked.iter().zip(&got).map(|(a, g)| (*a, (g - lo) / (hi - lo))).filter(|p| range.contains(&p.1)).collect();
+        foot(&pts).clamp(0.0, 50.0)
+    }
+
+    /// Conversion d'une couleur sRGB (0..1) en encres, avec compensation du point noir : l'echelle des clartes de l'image est ramenee
+    /// entre le noir de l'imprimeur et le papier, sans quoi toutes les ombres plus sombres que ce noir seraient bouchees.
+    fn inks(&self, intent: Intent) -> Option<impl Fn([f64; 3]) -> [f64; 4] + '_> {
+        let fwd = self.to_device(intent)?;
+        let y = lab_to_xyz([self.black_point(intent), 0.0, 0.0])[1];
+        Some(move |rgb: [f64; 3]| {
+            let xyz = rgb_to_xyz(rgb);
+            let v = fwd.eval(&encode_pcs([0, 1, 2].map(|i| xyz[i] * (1.0 - y) + D50[i] * y), fwd.pcs));
+            [v[0], v[1], v[2], v[3]]
+        })
+    }
+
     /// Peut servir a l'epreuvage a l'ecran (table CMJN -> PCS presente).
     pub fn can_proof(&self) -> bool { self.to_pcs().is_some() }
+}
+
+/// Abscisse ou la parabole ajustee aux points (moindres carres) coupe zero ; 0 si elle ne le fait pas.
+fn foot(pts: &[(f64, f64)]) -> f64 {
+    if pts.len() < 3 { return 0.0; }
+    // equations normales : m * (a, b, c) = v, pour y = a x^2 + b x + c
+    let (mut m, mut v) = ([[0.0; 3]; 3], [0.0; 3]);
+    for &(x, y) in pts {
+        let p = [x * x, x, 1.0];
+        for i in 0..3 {
+            v[i] += p[i] * y;
+            for j in 0..3 { m[i][j] += p[i] * p[j]; }
+        }
+    }
+    let r = inv3(&m);
+    let [a, b, c] = [0, 1, 2].map(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2]);
+    let x = if a.abs() < 1e-10 { -c / b } else { (-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a) };
+    if x.is_finite() { x } else { 0.0 }
 }
 
 /// Texte d'une balise `desc` (ICC v2) ou `mluc` (v4, premier enregistrement).
@@ -434,7 +525,7 @@ fn text_of(b: &[u8]) -> Option<String> {
             let u: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
             Some(String::from_utf16_lossy(&u).trim_end_matches('\0').to_string())
         }
-        b"text" => Some(String::from_utf8_lossy(&b[8..]).trim_end_matches('\0').to_string()),
+        b"text" => Some(String::from_utf8_lossy(b.get(8..)?).trim_end_matches('\0').to_string()),
         _ => None,
     }
 }
@@ -523,7 +614,7 @@ fn naive_cmyk(rgb: [f64; 3]) -> [f64; 4] {
 // ------------------------------------------------------------------ conversions precalculees
 const GRID: usize = 33;
 
-/// Grille RVB (GRID^3 points) -> `N` valeurs, interpolee trilineairement.
+/// Grille RVB (GRID^3 points) -> `N` valeurs, interpolation tetraedrique.
 struct RgbLut<const N: usize> {
     data: Vec<[f32; N]>,
 }
@@ -539,22 +630,19 @@ impl<const N: usize> RgbLut<N> {
     }
 
     fn eval(&self, rgb: [u8; 3]) -> [f32; N] {
-        let s = (GRID - 1) as f32 / 255.0;
+        let s = (GRID - 1) as f64 / 255.0;
         let mut i = [0usize; 3];
-        let mut f = [0f32; 3];
+        let mut f = [0f64; 3];
         for k in 0..3 {
-            let p = rgb[k] as f32 * s;
+            let p = rgb[k] as f64 * s;
             i[k] = (p as usize).min(GRID - 2);
-            f[k] = p - i[k] as f32;
+            f[k] = p - i[k] as f64;
         }
-        let at = |r: usize, g: usize, b: usize| &self.data[(r * GRID + g) * GRID + b];
         let mut out = [0f32; N];
-        for c in 0..8 {
-            let (dr, dg, db) = (c >> 2 & 1, c >> 1 & 1, c & 1);
-            let w = (if dr == 1 { f[0] } else { 1.0 - f[0] }) * (if dg == 1 { f[1] } else { 1.0 - f[1] }) * (if db == 1 { f[2] } else { 1.0 - f[2] });
+        for (w, [dr, dg, db]) in tetrahedron(f) {
             if w == 0.0 { continue; }
-            let v = at(i[0] + dr, i[1] + dg, i[2] + db);
-            for n in 0..N { out[n] += w * v[n]; }
+            let v = &self.data[((i[0] + dr) * GRID + i[1] + dg) * GRID + i[2] + db];
+            for n in 0..N { out[n] += w as f32 * v[n]; }
         }
         out
     }
@@ -569,11 +657,8 @@ pub struct CmykTransform {
 
 impl CmykTransform {
     pub fn new(profile: Option<Arc<Profile>>, intent: Intent) -> CmykTransform {
-        let lut = match profile.as_deref().and_then(|p| p.to_device(intent)) {
-            Some(pl) => RgbLut::build(|rgb| {
-                let v = pl.eval(&encode_pcs(rgb_to_xyz(rgb), pl.pcs));
-                [v[0], v[1], v[2], v[3]]
-            }),
+        let lut = match profile.as_deref().and_then(|p| p.inks(intent)) {
+            Some(f) => RgbLut::build(f),
             None => RgbLut::build(naive_cmyk),
         };
         CmykTransform { profile, intent, lut }
@@ -621,11 +706,10 @@ impl Proof {
     pub fn new(t: &CmykTransform) -> Option<Proof> {
         let p = t.profile()?;
         let back = p.to_pcs()?;
-        let fwd = p.to_device(t.intent)?;
+        let inks = p.inks(t.intent)?;
         Some(Proof {
             lut: RgbLut::build(|rgb| {
-                let k = fwd.eval(&encode_pcs(rgb_to_xyz(rgb), fwd.pcs));
-                let v = back.eval(&k[..4]);
+                let v = back.eval(&inks(rgb));
                 xyz_to_rgb(decode_pcs([v[0], v[1], v[2]], back.pcs))
             }),
         })

@@ -2,7 +2,7 @@
 //!
 //! * RVB : image marquee sRGB (profil ICC incorpore) ;
 //! * CMJN avec profil : PDF/X-1a:2001 (image CMJN, profil de l'imprimeur en « intention de sortie », boites de coupe et de fond
-//!   perdu, traits en noir seul) ;
+//!   perdu, traits en noir seul) ; avec un profil ICC v4, que PDF/X-1a (PDF 1.3) ne connait pas, le meme contenu en PDF 1.7 simple ;
 //! * CMJN sans profil : image CMJN simple (conversion approchee).
 use crate::deflate::zlib_compress;
 use crate::icc::{over_white, srgb_profile, ColorOut};
@@ -88,8 +88,8 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
     let img = p.img;
     let cmyk = match p.color { ColorOut::Cmyk(t) => Some(t), ColorOut::Rgb => None };
     let profile = cmyk.and_then(|t| t.profile());
-    // PDF/X-1a seulement avec un profil de sortie connu
-    let pdfx = profile.is_some();
+    // PDF/X-1a seulement avec un profil de sortie connu, au format ICC v2
+    let pdfx = profile.is_some_and(|p| p.version() < 4);
     let pixels: Vec<u8> = match cmyk {
         Some(t) => t.image(img),
         None => {
@@ -122,7 +122,7 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
     let bx = |b: (f64, f64, f64, f64)| format!("[{:.3} {:.3} {:.3} {:.3}]", b.0, b.1, b.2, b.3);
 
     let title = pdf_string(p.title);
-    let mut out: Vec<u8> = if pdfx { b"%PDF-1.3\n%\xE2\xE3\xCF\xD3\n".to_vec() } else { b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec() };
+    let mut out: Vec<u8> = if pdfx { b"%PDF-1.3\n%\xE2\xE3\xCF\xD3\n".to_vec() } else if profile.is_some() { b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec() } else { b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec() };
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
         offsets.push(out.len());
@@ -137,7 +137,7 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
         s
     };
     // 1 catalogue, 2 pages, 3 page, 4 contenu, 5 image, 6 informations, 7 profil ICC, 8 intention de sortie (PDF/X)
-    let intents = if pdfx { " /OutputIntents [8 0 R]" } else { "" };
+    let intents = if profile.is_some() { " /OutputIntents [8 0 R]" } else { "" };
     obj(&mut out, format!("<< /Type /Catalog /Pages 2 0 R{intents} >>").as_bytes());
     obj(&mut out, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
     obj(&mut out, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.3} {ph:.3}] /BleedBox {} /TrimBox {} /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>", bx(bleed_box), bx(trim_box)).as_bytes());
@@ -157,7 +157,8 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
             obj(&mut out, &stream("/N 4 /Alternate /DeviceCMYK /Filter /FlateDecode".into(), &zlib_compress(&pr.bytes)));
             let name = pdf_text(&pr.name());
             let name = if name.trim().is_empty() { "CMYK".to_string() } else { name };
-            obj(&mut out, format!("<< /Type /OutputIntent /S /GTS_PDFX /OutputCondition ({name}) /OutputConditionIdentifier ({name}) /RegistryName (http://www.color.org) /Info ({name}) /DestOutputProfile 7 0 R >>").as_bytes());
+            // « Custom » : condition decrite par le profil incorpore, et non inscrite au registre de l'ICC
+            obj(&mut out, format!("<< /Type /OutputIntent /S /GTS_PDFX /OutputCondition ({name}) /OutputConditionIdentifier (Custom) /Info ({name}) /DestOutputProfile 7 0 R >>").as_bytes());
         }
         (None, None) => obj(&mut out, &stream("/N 3 /Alternate /DeviceRGB /Filter /FlateDecode".into(), &zlib_compress(srgb_profile()))),
         (Some(_), None) => {}
