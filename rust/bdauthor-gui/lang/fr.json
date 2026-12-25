@@ -1204,6 +1204,7 @@
   "warning: {}: the item chosen for automatic launch is not a button of the disc (ignored)": "attention : {} : l'element choisi pour le lancement automatique n'est pas un bouton du disque (ignore)",
   "Automatic launch: choose an item of the page that is a button.": "Lancement automatique : choisissez un element de la page qui soit un bouton.",
   "Automatic launch": "Lancement automatique",
+  " · Automatic launch in {} s": " · Lancement automatique dans {} s",
   "Start an item if nothing is pressed": "Lancer un élément si rien n'est pressé",
   "When the page has been shown for this long with no button pressed, the chosen item is activated (for example a thumbnail starts its video). The delay is counted in whole passes of the page's background, so it can run up to one pass longer: use a short background duration for a precise delay. Pressing any button leaves the page and cancels the countdown.": "Quand la page est affichée depuis ce délai sans qu'aucun bouton ait été pressé, l'élément choisi est activé (par exemple une vignette lance sa vidéo). Le délai est compté en passages entiers du fond de la page : il peut durer jusqu'à un passage de plus, donc réglez une durée de fond courte pour un délai précis. Appuyer sur un bouton quitte la page et annule le décompte.",
   "after": "au bout de",

@@ -1,7 +1,9 @@
 //! Lecteur simule : ce qui est a l'ecran (menu principal, ou une video avec ou sans son menu pop-up) et ce qui suit la validation
 //! d'un bouton, comme sur le disque. L'interface (`sim_ui`) l'affiche et lui transmet les touches.
 use crate::action::Step;
-use crate::design::PopupReturn;
+use crate::design::{PageDesign, PopupReturn};
+use crate::editor::SimButton;
+use std::time::Duration;
 
 /// Une lecture en cours.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +47,15 @@ impl Screen {
             (Step::Stay | Step::Seek(_) | Step::ClosePopup | Step::MainMenu, s) => s,
         })
     }
+}
+
+/// Lancement automatique d'une page affichee depuis `shown` : rang du bouton active et temps restant. `None` : la page n'en a pas, ou
+/// l'element choisi n'est pas un bouton du disque (ignore a la generation). Les fleches et les reglages ne relancent pas le compte ;
+/// le disque, lui, l'arrondit au nombre entier de passages du fond.
+pub fn auto_launch(page: &PageDesign, buttons: &[SimButton], shown: Duration) -> Option<(usize, Duration)> {
+    let idle = page.idle?;
+    let k = buttons.iter().position(|b| idle.item != 0 && page.items[b.item].id == idle.item)?;
+    Some((k, Duration::from_secs(idle.seconds as u64).saturating_sub(shown)))
 }
 
 #[cfg(test)]

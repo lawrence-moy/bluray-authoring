@@ -8,7 +8,7 @@ use crate::App;
 use bdauthor_core::action::{resolve, ButtonAction, Place};
 use bdauthor_core::design::{SlotReturn, SubChoice, Target};
 use bdauthor_core::editor::{buttons_at, popup_mut, video_title, MenuId, PageInfo, PageRef, SimButton};
-use bdauthor_core::simulation::{Playing, Screen};
+use bdauthor_core::simulation::{auto_launch, Playing, Screen};
 use eframe::egui::{self, Color32, Key, Rect};
 use std::time::{Duration, Instant};
 
@@ -27,10 +27,12 @@ pub(crate) struct Sim {
     pub sub: SubChoice,
     /// derniere touche (fermeture automatique du pop-up)
     pub touched: Instant,
+    /// affichage de la page (lancement automatique)
+    pub shown: Instant,
 }
 
 impl Default for Sim {
-    fn default() -> Sim { Sim { btn: 0, pressed: None, playing: None, sub: SubChoice::Keep, touched: Instant::now() } }
+    fn default() -> Sim { Sim { btn: 0, pressed: None, playing: None, sub: SubChoice::Keep, touched: Instant::now(), shown: Instant::now() } }
 }
 
 impl App {
@@ -80,6 +82,7 @@ impl App {
             s.pressed = None;
             s.playing = playing;
             s.touched = Instant::now();
+            s.shown = s.touched;
         }
         self.ed.sel_item = None;
         self.ed.extra_sel.clear();
@@ -228,11 +231,27 @@ impl App {
                 }
             }
         }
+        // lancement automatique de la page (un pop-up n'en a pas) : comme sur le disque, l'effet du bouton sans l'etat « active »
+        let mut auto_left = None;
+        if sim.playing.is_none() && sim.pressed.is_none() && action.is_none() {
+            let left = info.design(&self.model.designs).and_then(|d| auto_launch(d, &buttons, sim.shown.elapsed()));
+            if let Some((n, l)) = left {
+                if l.is_zero() {
+                    action = Some((buttons[n].action, buttons[n].ret, buttons[n].sub));
+                    sim.shown = Instant::now();
+                } else {
+                    auto_left = Some(l.as_secs_f64().ceil() as u64);
+                    // au prochain changement de seconde
+                    ctx.request_repaint_after(Duration::from_nanos(u64::from(l.subsec_nanos()).max(10_000_000)));
+                }
+            }
+        }
         self.ed.sel_item = Some(buttons[sim.btn].item);
         let (btn, popup) = (sim.btn + 1, sim.playing.is_some());
         self.ed.sim = Some(sim);
+        let auto = auto_left.map_or(String::new(), |s| trf!(" · Automatic launch in {} s", s));
         help(painter, &if popup { trf!("Pop-up menu · button {} of {} · Arrows: move · Enter: confirm · P or Esc: close it · M: TOP MENU", btn, buttons.len()) }
-            else { trf!("Simulation · button {} of {} · Arrows: move · Enter: confirm · M: TOP MENU · Esc: quit the simulation", btn, buttons.len()) });
+            else { trf!("Simulation · button {} of {} · Arrows: move · Enter: confirm · M: TOP MENU · Esc: quit the simulation", btn, buttons.len()) + &auto });
         if let Some((a, ret, sub)) = action {
             self.sim_do(info, a, ret, sub);
         }

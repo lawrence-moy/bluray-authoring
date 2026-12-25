@@ -324,3 +324,28 @@ fn tool_windows_follow_their_video() {
     assert_eq!(audio_ui::source_of("v.mkv", &AudioTrackCfg::from_file("a.mka", "fra"), Path::new("")).1, 0);
     assert_eq!(audio_ui::source_of("v.mkv", &AudioTrackCfg::embedded(2, "fra"), Path::new("")), (PathBuf::from("v.mkv"), 2));
 }
+
+/// Simulateur : le lancement automatique d'une page active l'element choisi a la fin du delai, jamais avant.
+#[test]
+fn the_simulator_launches_a_page_by_itself() {
+    use bdauthor_core::design::{Idle, Target};
+    use std::time::{Duration, Instant};
+    let shown_for = |s: u64, item: u32| {
+        let mut a = two_pages();
+        let page = &mut a.model.designs.free[0];
+        for (it, q) in page.items.iter_mut().take(2).zip([0, 1]) { *it.targets_mut().unwrap() = Some(Target::Main(q)); }
+        for k in 0..3 { page.ensure_id(k); }
+        let id = page.items.get(item as usize).map_or(99, |i| i.id);
+        page.idle = Some(Idle { seconds: 3, item: id });
+        a.ed.sim = Some(sim_ui::Sim { shown: Instant::now() - Duration::from_secs(s), ..Default::default() });
+        let texts = draw(&mut a);
+        (a.ed.cur, texts.iter().any(|t| t.contains(&trf!(" · Automatic launch in {} s", 3))), a)
+    };
+    let (cur, counting, _) = shown_for(0, 1);
+    assert_eq!((cur, counting), (Some(PageRef(0)), true));
+    let (cur, counting, a) = shown_for(4, 1);
+    assert_eq!((cur, counting), (Some(PageRef(1)), false));
+    assert!(a.ed.sim.unwrap().playing.is_none());
+    // element qui n'est pas un bouton, ou disparu : ignore, comme sur le disque
+    for item in [2, 7] { assert_eq!(shown_for(4, item).0, Some(PageRef(0))); }
+}

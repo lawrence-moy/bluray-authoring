@@ -139,7 +139,9 @@ Troisième recherche (fenêtres audio, sous-titres et chapitres), corrigés :
 - [x] Décodage lent pris pour une sortie audio en panne (`PcmFeed::output_works`) ; extractions simultanées de sous-titres dans des
   fichiers différents ; lecture arrêtée quand il n'y a plus de réplique ; fichier audio à plusieurs pistes écouté par la première.
 - [x] Fermer l'éditeur de chapitres par la croix demande quoi faire des modifications.
-- Reste : le simulateur n'imite pas le lancement automatique d'une page ; conversion ICC pas relue en détail.
+- [x] Simulateur : lancement automatique d'une page (`simulation::auto_launch`), avec le temps restant ; délai réglé, sans l'arrondi du
+  disque aux passages du fond.
+- Reste : conversion ICC pas relue en détail.
 
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 
