@@ -7,6 +7,7 @@ use bdauthor_core::cover::{CaseKind, ChapterField, ChapterTable, InfoField, Info
 use bdauthor_core::design::Align;
 use bdauthor_core::arrange::ItemAlign;
 use bdauthor_core::history::History;
+use bdauthor_core::sheet_edit::{self, item_angle, item_bbox, usable, word_around, Assist, SheetDrag};
 use bdauthor_core::icc::{ColorOut, Intent, Proof};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,22 +21,16 @@ mod sheet;
 /// Resolution (dpi) de l'apercu a l'ecran.
 const PREVIEW_DPI: u32 = 96;
 
-/// Taille minimale d'un element (mm) et rayon (pixels) de saisie d'une poignee.
-const MIN_MM: f64 = 2.0;
 /// taille des icones des listes (comme l'editeur de menu)
 const ICON: f32 = 17.0;
 fn ico(s: &str) -> egui::RichText { egui::RichText::new(s).size(ICON) }
+/// Rayon (pixels) de saisie d'une poignee.
 const HANDLE_PX: f32 = 9.0;
 /// Longueur minimale (pixels) d'un cote pour que sa poignee du milieu soit proposee (sinon elle gene les poignees de coin).
 const EDGE_HANDLE_MIN: f32 = 40.0;
 /// Distance (points ecran) entre le bord du cadre et la poignee de rotation
 const ROTATE_HANDLE_PX: f32 = 24.0;
 
-/// Angle effectif d'un element (0 pour une ligne, qui ne tourne pas).
-fn item_angle(it: &CoverItem) -> f64 { if it.line_ends().is_some() { 0.0 } else { bdauthor_core::rotate::norm(it.rot) } }
-
-/// Rectangle (mm) qui englobe l'element une fois tourne.
-fn item_bbox(it: &CoverItem) -> (f64, f64, f64, f64) { bdauthor_core::rotate::bbox((it.x, it.y, it.w, it.h), item_angle(it)) }
 /// Epaisseur des regles (pixels) : largeur de celle de gauche, hauteur de celle du haut.
 const RULER_W: f32 = 30.0;
 const RULER_H: f32 = 18.0;
@@ -94,22 +89,6 @@ fn draw_ruler(p: &egui::Painter, area: Rect, horizontal: bool, origin: f32, ppmm
     if horizontal { p.line_segment([area.left_bottom(), area.right_bottom()], edge); } else { p.line_segment([area.right_top(), area.right_bottom()], edge); }
 }
 
-/// Deplacement ou redimensionnement a la souris en cours : `handle` 0 = deplacer, 1..4 = coins haut gauche, haut droit, bas gauche, bas droit, 5 et 6 = bouts d'une ligne, 7..10 = bords gauche, droit, haut, bas (un seul axe), 11 = rotation.
-/// Les coins et les bords sont ceux du cadre a plat de l'element (tournes avec lui).
-#[derive(Clone)]
-pub(crate) struct CoverDrag {
-    item: usize,
-    handle: u8,
-    orig: (f64, f64, f64, f64),
-    /// angle de l'element au debut du glissement
-    rot0: f64,
-    start: (f64, f64),
-    /// deplacement d'un groupe : tous les elements deplaces avec leur rectangle d'origine
-    group: Vec<(usize, (f64, f64, f64, f64))>,
-    /// ligne : extremite qui reste fixe pendant qu'on deplace l'autre (poignees 5 et 6)
-    fixed: (f64, f64),
-}
-
 /// Distance (points ecran) d'un point `p` au segment [a, b].
 fn seg_dist(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
@@ -162,17 +141,6 @@ impl SheetTextGeom {
         self.carets.iter().enumerate().filter_map(|(r, c)| c.map(|c| (r, seg_dist(p, to_screen(c.top.0, c.top.1), to_screen(c.bot.0, c.bot.1)))))
             .min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0)
     }
-}
-
-/// Mot (lettres et chiffres) autour de la position `r` du texte : (debut, fin) en rangs de caracteres.
-fn word_around(text: &str, r: usize) -> (usize, usize) {
-    let c: Vec<char> = text.chars().collect();
-    let is_w = |i: usize| c.get(i).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '\'');
-    let (mut a, mut b) = (r.min(c.len()), r.min(c.len()));
-    if !is_w(a) && a > 0 && is_w(a - 1) { a -= 1; b = a; }
-    while a > 0 && is_w(a - 1) { a -= 1; }
-    while is_w(b) { b += 1; }
-    (a, b)
 }
 
 /// Ligne de la liste, glissable par sa poignee ☰ (calque ou element).
@@ -605,7 +573,7 @@ pub(crate) struct CoverUi {
     /// historique annuler / refaire de (jaquette, etiquette)
     pub(crate) hist: Option<History<(bdauthor_core::cover::Cover, bdauthor_core::cover::DiscLabel)>>,
     /// redimensionnement / deplacement a la souris en cours
-    pub(crate) drag: Option<CoverDrag>,
+    pub(crate) drag: Option<SheetDrag>,
     /// export PDF en arriere-plan : message final
     pub(crate) export_rx: Option<Receiver<String>>,
     /// valeurs des champs automatiques utilisees pour l'apercu
@@ -1010,18 +978,7 @@ impl App {
     fn cover_paste(&mut self, doc: &mut dyn SheetDoc) -> bool {
         if self.cover.clip.is_empty() { return false; }
         self.cover.paste_n += 1;
-        let off = 5.0 * self.cover.paste_n as f64;
-        let nl = layers_or_default(doc.layers()).len();
-        let first = doc.items().len();
-        for it in self.cover.clip.clone() {
-            let mut c = it;
-            c.x += off;
-            c.y += off;
-            c.layer = c.layer.min(nl - 1);
-            if !c.name.is_empty() { c.name = unique_copy_name(&c.name, doc.items()); }
-            doc.items_mut().push(c);
-        }
-        let v: Vec<usize> = (first..doc.items().len()).collect();
+        let v = sheet_edit::add_copies(doc, &self.cover.clip, 5.0 * self.cover.paste_n as f64);
         if let Some(&last) = v.last() { self.cover_set_selection(v, last); }
         true
     }
@@ -1030,15 +987,8 @@ impl App {
     fn cover_duplicate(&mut self, doc: &mut dyn SheetDoc) -> bool {
         let sel = self.cover_selection(doc.items().len());
         if sel.is_empty() { return false; }
-        let first = doc.items().len();
-        for &i in &sel {
-            let mut c = doc.items()[i].clone();
-            c.x += 5.0;
-            c.y += 5.0;
-            if !c.name.is_empty() { c.name = unique_copy_name(&c.name, doc.items()); }
-            doc.items_mut().push(c);
-        }
-        let v: Vec<usize> = (first..doc.items().len()).collect();
+        let copied: Vec<CoverItem> = sel.iter().map(|&i| doc.items()[i].clone()).collect();
+        let v = sheet_edit::add_copies(doc, &copied, 5.0);
         if let Some(&last) = v.last() { self.cover_set_selection(v, last); }
         true
     }
@@ -1238,14 +1188,8 @@ impl App {
             }
         });
         if dx != 0.0 || dy != 0.0 {
-            let layers = doc.layers().clone();
-            for i in self.cover_selection(doc.items().len()) {
-                let it = &mut doc.items_mut()[i];
-                if layer_state(&layers, it.layer) != (true, false) && layer_state(&layers, it.layer).1 { continue; }
-                it.x = ((it.x + dx) * 100.0).round() / 100.0;
-                it.y = ((it.y + dy) * 100.0).round() / 100.0;
-                changed = true;
-            }
+            let sel = self.cover_selection(doc.items().len());
+            changed |= sheet_edit::nudge(doc, &sel, (dx, dy));
         }
         changed
     }
@@ -1344,12 +1288,3 @@ fn zone_label(name: &'static str) -> &'static str {
 
 /// Texte depose dans le presse-papiers systeme a la copie d'elements de jaquette (le contenu reel reste dans l'application).
 const COVER_MARK: &str = "bdauthor:jaquette";
-
-/// « Nom (copie) », puis « Nom (copie 2) », « Nom (copie 3) »… : premier nom libre parmi les elements.
-fn unique_copy_name(name: &str, items: &[CoverItem]) -> String {
-    let base = match name.rfind(" (copie").or_else(|| name.rfind(" (copy")) { Some(k) if name.ends_with(')') => &name[..k], _ => name };
-    let taken = |n: &str| items.iter().any(|it| it.name == n);
-    let first = trf!("{} (copy)", base);
-    if !taken(&first) { return first; }
-    (2..).map(|k| trf!("{} (copy {})", base, k)).find(|n| !taken(n)).unwrap_or(first)
-}

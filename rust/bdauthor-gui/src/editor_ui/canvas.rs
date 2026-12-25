@@ -434,11 +434,8 @@ impl App {
             // aimantation a 0, 90, 180 et -90 degres a 3 degres pres, sauf avec Alt)
             let new_angle = (d.handle == Handle::Rotate).then(|| {
                 let c = (orig.x as f64 + orig.w as f64 / 2.0, orig.y as f64 + orig.h as f64 / 2.0);
-                let turn = bdauthor_core::rotate::handle_angle(c, (px as f64, py as f64)) - bdauthor_core::rotate::handle_angle(c, (d.start.0 as f64, d.start.1 as f64));
-                let a = bdauthor_core::rotate::norm(orig.angle() + turn);
-                if ctx.input(|i| i.modifiers.shift) { bdauthor_core::rotate::snap(a, 15.0) }
-                else if !ctx.input(|i| i.modifiers.alt) && (a - bdauthor_core::rotate::snap(a, 90.0)).abs() <= 3.0 { bdauthor_core::rotate::snap(a, 90.0) }
-                else { a }
+                let (from, to) = ((d.start.0 as f64, d.start.1 as f64), (px as f64, py as f64));
+                ctx.input(|i| bdauthor_core::rotate::turned(orig.angle(), c, from, to, i.modifiers.shift, i.modifiers.alt))
             });
             // aimantation aux bords et centres de l'ecran et des autres elements visibles (Alt : desactivee) ; un element
             // tourne s'aimante par son rectangle englobant quand il est deplace (pas en redimensionnement)

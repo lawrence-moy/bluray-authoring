@@ -91,32 +91,11 @@ impl SheetView {
         handle_spots(it).into_iter().find(|(_, c)| c.distance(p) <= HANDLE_PX).map_or(0, |(h, _)| h)
     }
 
-    /// Element utilisable au premier plan sous le point `p`.
+    /// Element utilisable au premier plan sous le point `p` de l'ecran.
     fn hit(&self, p: egui::Pos2, items: &[CoverItem], layers: &[CoverLayer]) -> Option<usize> {
-        let SheetView { viewport, k, .. } = *self;
-        let to_screen = |x: f64, y: f64| self.to_screen(x, y);
-        let to_mm = |p: egui::Pos2| self.to_mm(p);
-        let usable = |it: &CoverItem| usable(layers, it);
-        if !viewport.contains(p) { return None; }
-        let (x, y) = to_mm(p);
-        (0..items.len()).filter(|&i| {
-            let it = &items[i];
-            if !usable(it) { return false; }
-            match it.line_ends() {
-                Some((a, b)) => {
-                    let sw = match &it.kind { CoverKind::Shape { stroke_mm, .. } => *stroke_mm as f32 * k / 2.0, _ => 0.0 };
-                    seg_dist(p, to_screen(a.0, a.1), to_screen(b.0, b.1)) <= sw.max(6.0)
-                }
-                None => bdauthor_core::rotate::contains((it.x, it.y, it.w, it.h), it.rot, (x, y), 0.0),
-            }
-        }).max_by_key(|&i| (items[i].layer, i))
+        if !self.viewport.contains(p) { return None; }
+        sheet_edit::hit(items, layers, self.to_mm(p), 6.0 / self.k as f64)
     }
-}
-
-/// Element dont le calque n'est ni masque ni verrouille.
-fn usable(layers: &[CoverLayer], it: &CoverItem) -> bool {
-    let (v, l) = layer_state(layers, it.layer);
-    v && !l
 }
 
 /// Ce qu'il faut aux gestes et a la surcouche, pour une image de l'interface.
@@ -182,9 +161,7 @@ impl App {
         let dragged = resp.dragged() && !skip_input;
         let mut snapped = (None, None);
         if dragged {
-            // l'une ou l'autre, selon la poignee tiree
-            let (a, b) = (self.drag_sheet_item(&s, doc), self.drag_line_end(&s, doc));
-            snapped = (a.0.or(b.0), a.1.or(b.1));
+            snapped = self.drag_sheet_item(&s, doc);
             self.drag_sheet_marquee(&s, doc);
         }
         self.draw_grid(&painter, &*doc, view, snapped);
@@ -573,11 +550,8 @@ impl App {
             }
             match target {
                 Some((i, h)) => {
-                    let group: Vec<(usize, (f64, f64, f64, f64))> = if h == 0 {
-                        self.cover_selection(len).into_iter().filter(|&j| usable(&doc.items()[j])).map(|j| { let it = &doc.items()[j]; (j, (it.x, it.y, it.w, it.h)) }).collect()
-                    } else { Vec::new() };
-                    let it = &doc.items()[i];
-                    self.cover.drag = Some(CoverDrag { item: i, handle: h, orig: (it.x, it.y, it.w, it.h), rot0: it.rot, start: to_mm(p), group, fixed: it.line_ends().map(|(a, b)| if h == 5 { b } else { a }).unwrap_or((0.0, 0.0)) });
+                    let group = self.cover_selection(len);
+                    self.cover.drag = Some(SheetDrag::new(doc.items(), layers, &group, i, h, to_mm(p)));
                 }
                 None => if viewport.contains(p) {
                     let base = if extend { selection.clone() } else { Vec::new() };
@@ -627,146 +601,13 @@ impl App {
         }
     }
 
-    /// En cours : la position est toujours calculee depuis le point de depart, sans derive.
-    /// Retourne les reperes d'aimantation trouves (x, y).
+    /// Glissement en cours (deplacement, redimensionnement, rotation, extremite de ligne). Retourne les reperes d'aimantation trouves (x, y).
     fn drag_sheet_item(&mut self, s: &Sheet, doc: &mut dyn SheetDoc) -> (Option<f64>, Option<f64>) {
-        let Sheet { ctx, resp, .. } = *s;
-        let layers = &s.layers;
-        let SheetView { k, .. } = s.view;
-        let to_mm = |p: egui::Pos2| s.view.to_mm(p);
-        let len = doc.items().len();
-        let mut snapped: (Option<f64>, Option<f64>) = (None, None);
-        if let (Some(d), Some(p)) = (self.cover.drag.clone(), resp.interact_pointer_pos()) {
-            if d.item < len && d.handle == 11 {
-                // rotation : angle de depart + angle parcouru autour du centre (Maj : pas de 15 degres ; sinon aimantation a 0, 90,
-                // 180 et -90 degres a 3 degres pres, sauf avec Alt)
-                use bdauthor_core::rotate as rt;
-                let c = rt::center(d.orig);
-                let a = rt::norm(d.rot0 + rt::handle_angle(c, to_mm(p)) - rt::handle_angle(c, d.start));
-                let a = if ctx.input(|i| i.modifiers.shift) { rt::snap(a, 15.0) } else if !ctx.input(|i| i.modifiers.alt) && (a - rt::snap(a, 90.0)).abs() <= 3.0 { rt::snap(a, 90.0) } else { a };
-                let it = &mut doc.items_mut()[d.item];
-                if it.rot != a { it.rot = a; self.cover_changed(); }
-            } else if d.item < len && (d.handle < 5 || d.handle >= 7) {
-                let (mx, my) = to_mm(p);
-                // element tourne : le glissement d'une poignee est mesure dans les axes de l'element
-                let tilted = bdauthor_core::rotate::is_rotated(d.rot0) && d.handle != 0;
-                let (dx, dy) = bdauthor_core::rotate::to_local_vec((mx - d.start.0, my - d.start.1), if tilted { d.rot0 } else { 0.0 });
-                let (x, y, w, h) = d.orig;
-                let (nx, ny, nw, nh) = match d.handle {
-                    0 => (x + dx, y + dy, w, h),
-                    1 => { let nw = (w - dx).max(MIN_MM); let nh = (h - dy).max(MIN_MM); (x + w - nw, y + h - nh, nw, nh) }
-                    2 => { let nw = (w + dx).max(MIN_MM); let nh = (h - dy).max(MIN_MM); (x, y + h - nh, nw, nh) }
-                    3 => { let nw = (w - dx).max(MIN_MM); let nh = (h + dy).max(MIN_MM); (x + w - nw, y, nw, nh) }
-                    7 => { let nw = (w - dx).max(MIN_MM); (x + w - nw, y, nw, h) }
-                    8 => (x, y, (w + dx).max(MIN_MM), h),
-                    9 => { let nh = (h - dy).max(MIN_MM); (x, y + h - nh, w, nh) }
-                    10 => (x, y, w, (h + dy).max(MIN_MM)),
-                    _ => (x, y, (w + dx).max(MIN_MM), (h + dy).max(MIN_MM)),
-                };
-                // Maj : coin tire en gardant les proportions d'origine (le coin oppose reste fixe)
-                let proportional = (1..=4).contains(&d.handle) && ctx.input(|i| i.modifiers.shift) && w > 0.0 && h > 0.0;
-                let (mut nx, mut ny, mut nw, mut nh) = if proportional {
-                    let s = (nw / w).max(nh / h).max(MIN_MM / w).max(MIN_MM / h);
-                    let (rw, rh) = (w * s, h * s);
-                    (if d.handle == 1 || d.handle == 3 { x + w - rw } else { x }, if d.handle == 1 || d.handle == 2 { y + h - rh } else { y }, rw, rh)
-                } else { (nx, ny, nw, nh) };
-                // element tourne redimensionne : le cadre calcule dans ses axes est replace (le cote oppose reste fixe), sans aimantation
-                if tilted { (nx, ny, nw, nh) = bdauthor_core::rotate::place_local(d.orig, d.rot0, (nx, ny, nw, nh)); }
-                // element tourne deplace : c'est son rectangle englobant qui s'aimante et suit la grille
-                let spin = if d.handle == 0 { d.rot0 } else { 0.0 };
-                let frame = (nx, ny, nw, nh);
-                if !tilted { (nx, ny, nw, nh) = bdauthor_core::rotate::bbox(frame, spin); }
-                let bb0 = (nx, ny);
-                // aimantation (Alt : desactivee) sur les reperes de la feuille et les bords et centres des autres elements
-                if self.cover.snap && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
-                    let (mut xs, mut ys) = doc.snap_lines();
-                    for (j, it) in doc.items().iter().enumerate() {
-                        if j == d.item || d.group.iter().any(|g| g.0 == j) || !layer_state(&layers, it.layer).0 { continue; }
-                        let (bx, by, bw, bh) = item_bbox(it);
-                        xs.extend([bx, bx + bw / 2.0, bx + bw]);
-                        ys.extend([by, by + bh / 2.0, by + bh]);
-                    }
-                    let (r2, gx, gy) = bdauthor_core::cover::snap_rect(d.handle, (nx, ny, nw, nh), &xs, &ys, 6.0 / k as f64);
-                    (nx, ny, nw, nh) = r2;
-                    snapped = (gx, gy);
-                }
-                // grille : les bords deplaces s'alignent sur le pas (sauf sur un axe deja aimante a un repere ; Alt : desactivee)
-                if self.cover.grid && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
-                    let st = self.cover.grid_mm.max(0.1);
-                    let g = |v: f64| (v / st).round() * st;
-                    let (left, right, top, bottom) = (nx, nx + nw, ny, ny + nh);
-                    use bdauthor_core::arrange::Edges;
-                    let (ex, ey) = bdauthor_core::cover::handle_edges(d.handle);
-                    if snapped.0.is_none() {
-                        match ex { Edges::Both => nx = g(nx), Edges::Near => { nx = g(left); nw = (right - nx).max(MIN_MM); } Edges::Far => { nw = (g(right) - nx).max(MIN_MM); } Edges::None => {} }
-                    }
-                    if snapped.1.is_none() {
-                        match ey { Edges::Both => ny = g(ny), Edges::Near => { ny = g(top); nh = (bottom - ny).max(MIN_MM); } Edges::Far => { nh = (g(bottom) - ny).max(MIN_MM); } Edges::None => {} }
-                    }
-                }
-                // deplacement d'un element tourne : le cadre suit le decalage de son rectangle englobant
-                if !tilted && bdauthor_core::rotate::is_rotated(spin) { (nx, ny, nw, nh) = (frame.0 + nx - bb0.0, frame.1 + ny - bb0.1, frame.2, frame.3); }
-                let r = |v: f64| (v * 100.0).round() / 100.0;
-                let items = doc.items_mut();
-                let moved = (items[d.item].x, items[d.item].y, items[d.item].w, items[d.item].h) != (r(nx), r(ny), r(nw), r(nh));
-                if moved {
-                    let (ddx, ddy) = (r(nx) - x, r(ny) - y);
-                    if d.handle == 0 && !d.group.is_empty() {
-                        for (j, o) in &d.group { if *j < len { items[*j].x = r(o.0 + ddx); items[*j].y = r(o.1 + ddy); } }
-                    }
-                    let it = &mut items[d.item];
-                    (it.x, it.y, it.w, it.h) = (r(nx), r(ny), r(nw), r(nh));
-                    self.cover_changed();
-                }
-            }
-        }
-        snapped
-    }
-
-    /// Extremite d'une ligne deplacee : libre, aimantee (Alt : non) ou, avec Maj, par pas de 45 degres autour de l'autre extremite
-    fn drag_line_end(&mut self, s: &Sheet, doc: &mut dyn SheetDoc) -> (Option<f64>, Option<f64>) {
-        let Sheet { ctx, resp, .. } = *s;
-        let layers = &s.layers;
-        let SheetView { k, .. } = s.view;
-        let to_mm = |p: egui::Pos2| s.view.to_mm(p);
-        let len = doc.items().len();
-        let mut snapped: (Option<f64>, Option<f64>) = (None, None);
-        if let (Some(d), Some(p)) = (self.cover.drag.clone(), resp.interact_pointer_pos()) {
-            if d.item < len && (d.handle == 5 || d.handle == 6) {
-                let (mut mx, mut my) = to_mm(p);
-                let (fx, fy) = d.fixed;
-                if ctx.input(|i| i.modifiers.shift) {
-                    let (ddx, ddy) = (mx - fx, my - fy);
-                    let step = std::f64::consts::FRAC_PI_4;
-                    let ang = (ddy.atan2(ddx) / step).round() * step;
-                    let len_mm = ddx.hypot(ddy);
-                    (mx, my) = (fx + len_mm * ang.cos(), fy + len_mm * ang.sin());
-                } else if self.cover.snap && !ctx.input(|i| i.modifiers.alt) {
-                    let (mut xs, mut ys) = doc.snap_lines();
-                    for (j, it) in doc.items().iter().enumerate() {
-                        if j == d.item || !layer_state(&layers, it.layer).0 { continue; }
-                        let (bx, by, bw, bh) = item_bbox(it);
-                        xs.extend([bx, bx + bw / 2.0, bx + bw]);
-                        ys.extend([by, by + bh / 2.0, by + bh]);
-                    }
-                    // l'autre extremite compte aussi : lignes parfaitement horizontales ou verticales
-                    xs.push(fx);
-                    ys.push(fy);
-                    let thr = 6.0 / k as f64;
-                    let near = |v: f64, l: &[f64]| l.iter().copied().filter(|g| (g - v).abs() <= thr).min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()));
-                    if let Some(g) = near(mx, &xs) { mx = g; snapped.0 = Some(g); }
-                    if let Some(g) = near(my, &ys) { my = g; snapped.1 = Some(g); }
-                }
-                if self.cover.grid && !ctx.input(|i| i.modifiers.alt) && !ctx.input(|i| i.modifiers.shift) {
-                    let st = self.cover.grid_mm.max(0.1);
-                    if snapped.0.is_none() { mx = (mx / st).round() * st; }
-                    if snapped.1.is_none() { my = (my / st).round() * st; }
-                }
-                let before = doc.items()[d.item].line_ends();
-                doc.items_mut()[d.item].move_line_end(d.handle == 5, (fx, fy), (mx, my));
-                if doc.items()[d.item].line_ends() != before { self.cover_changed(); }
-            }
-        }
+        let (Some(d), Some(p)) = (&self.cover.drag, s.resp.interact_pointer_pos()) else { return (None, None) };
+        let (shift, alt) = s.ctx.input(|i| (i.modifiers.shift, i.modifiers.alt));
+        let aid = Assist { guides: self.cover.snap.then_some(6.0 / s.view.k as f64), grid: self.cover.grid.then_some(self.cover.grid_mm), shift, alt };
+        let (changed, snapped) = d.update(doc, s.view.to_mm(p), &aid);
+        if changed { self.cover_changed(); }
         snapped
     }
 
@@ -776,18 +617,12 @@ impl App {
         let layers = &s.layers;
         let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let to_mm = |p: egui::Pos2| s.view.to_mm(p);
-        let usable = |it: &CoverItem| usable(layers, it);
         if let Some((s0, base)) = self.cover.marquee.clone() {
             if let Some(p) = resp.interact_pointer_pos() {
-                let (mx, my) = to_mm(p);
-                let (x0, x1, y0, y1) = (s0.0.min(mx), s0.0.max(mx), s0.1.min(my), s0.1.max(my));
-                let mut v = base;
-                for (j, it) in doc.items().iter().enumerate() {
-                    let (bx, by, bw, bh) = item_bbox(it);
-                    if usable(it) && bx < x1 && bx + bw > x0 && by < y1 && by + bh > y0 && !v.contains(&j) { v.push(j); }
-                }
+                let end = to_mm(p);
+                let v = sheet_edit::marquee(doc.items(), layers, s0, end, base);
                 match v.last().copied() { Some(last) => self.cover_set_selection(v, last), None => self.cover_select_only(None) }
-                let rc = Rect::from_two_pos(to_screen(x0, y0), to_screen(x1, y1));
+                let rc = Rect::from_two_pos(to_screen(s0.0, s0.1), to_screen(end.0, end.1));
                 painter.rect_filled(rc, 0.0, Color32::from_rgba_unmultiplied(120, 190, 255, 30));
                 painter.rect_stroke(rc, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(120, 190, 255)));
             }

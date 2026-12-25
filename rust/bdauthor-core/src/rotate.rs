@@ -101,6 +101,15 @@ pub fn handle_angle(c: (f64, f64), p: (f64, f64)) -> f64 {
     norm((p.0 - c.0).atan2(c.1 - p.1).to_degrees())
 }
 
+/// Angle d'un element (`rot0` au depart) dont la poignee de rotation est tiree de `start` a `p` autour de `c`. `shift` : par pas de 15
+/// degres ; sinon il s'aimante a 0, 90, 180 et -90 degres a 3 degres pres, sauf avec `free`.
+pub fn turned(rot0: f64, c: (f64, f64), start: (f64, f64), p: (f64, f64), shift: bool, free: bool) -> f64 {
+    let a = norm(rot0 + handle_angle(c, p) - handle_angle(c, start));
+    if shift { return snap(a, 15.0); }
+    let right = snap(a, 90.0);
+    if !free && (a - right).abs() <= 3.0 { right } else { a }
+}
+
 /// Image `img` tournee de `deg` degres (sens horaire) autour du point `pivot` (en pixels de `img`, coins des pixels en
 /// coordonnees entieres). Rend l'image tournee (transparente autour) et la position de son coin haut gauche par rapport a celui de
 /// `img`. Un quart de tour exact est fait sans lissage ; sinon interpolation bilineaire (alpha premultiplie).

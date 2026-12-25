@@ -38,6 +38,7 @@ pub mod mobj;
 pub mod model;
 pub mod mpls;
 pub mod menu;
+pub mod sheet_edit;
 pub mod simulation;
 pub mod sound;
 pub mod spool;

@@ -81,7 +81,11 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
    - [x] Éditeurs de menus et de jaquette : historique (`history.rs`), aimantation et alignement (`arrange.rs`, pixels ou mm) et
      raccourcis (`shortcuts.rs`) communs. Calques : modèles volontairement distincts (identifiants / rangs, enregistrés dans les
      projets) ; les opérations de la jaquette sont passées dans `cover.rs`, testées.
-   - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin).
+   - [ ] Déplacer la logique vers le cœur pour la tester (l'interface n'a que des tests de dessin) :
+     - [x] Jaquette : gestes de la feuille dans `sheet_edit.rs` (saisie, glissement, redimensionnement, rotation, lignes, rectangle
+       de sélection, copies) ; l'interface ne fait plus que convertir écran ↔ mm.
+     - [ ] Menus : l'enchaînement du glissement (`drag_items` dans `editor_ui/canvas.rs`) ; ses calculs sont déjà dans `editor.rs`.
+     - [ ] Texte tapé sur la feuille (curseur, sélection, remplacement : `cover_text_on_sheet`).
 
 Au fil de l'eau :
 - [ ] Erreurs : beaucoup de `Result<_, String>` dans le cœur ; préférer un type d'erreur. Certains messages (`ParseError`) sont en
