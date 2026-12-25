@@ -7,6 +7,7 @@ mod audio_ui;
 mod subs_ui;
 mod style_ui;
 mod sim_ui;
+mod locale;
 mod iso_ui;
 mod cover_ui;
 mod chapters_ui;
@@ -112,7 +113,7 @@ struct Config {
     /// sauvegarde automatique du projet (fichier a cote, jamais le projet lui-meme) toutes les `autosave_min` minutes
     autosave: bool,
     autosave_min: u32,
-    /// langue de l'interface (code : en, fr, ou un fichier du dossier `langues`)
+    /// langue de l'interface (`i18n::AUTO` : celle du systeme ; sinon un code : en, fr, ou un fichier du dossier `langues`)
     lang: String,
     /// editeur de jaquette : couleur du fond autour de la feuille, et des reperes (bords, plis du dos / tranche / face), RGBA
     cover_bg: [u8; 4],
@@ -384,7 +385,7 @@ impl Config {
         Some(base.join("bdauthor").join("config.txt"))
     }
     fn load() -> Config {
-        let mut c = Config { adaptive_preview: true, ffmpeg_path: String::new(), autosave: true, autosave_min: 2, lang: "fr".to_string(), cover_bg: COVER_BG, cover_guide: COVER_GUIDE, cache_dir: String::new(), fonts_dir: String::new(), log_ffmpeg: false, video_encoder: "x264".to_string(), hw_detection: String::new(), theme: "system".to_string(), ui_scale: 1.0, page_veil: false, recent: Vec::new() };
+        let mut c = Config { adaptive_preview: true, ffmpeg_path: String::new(), autosave: true, autosave_min: 2, lang: if cfg!(test) { "fr" } else { i18n::AUTO }.to_string(), cover_bg: COVER_BG, cover_guide: COVER_GUIDE, cache_dir: String::new(), fonts_dir: String::new(), log_ffmpeg: false, video_encoder: "x264".to_string(), hw_detection: String::new(), theme: "system".to_string(), ui_scale: 1.0, page_veil: false, recent: Vec::new() };
         if let Some(t) = Config::path().and_then(|p| std::fs::read_to_string(p).ok()) {
             for l in t.lines() {
                 match l.split_once('=') {

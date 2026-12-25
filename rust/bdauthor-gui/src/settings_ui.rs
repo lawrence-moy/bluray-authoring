@@ -94,8 +94,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Langue / Language :");
             let langs = crate::i18n::available();
-            let cur = langs.iter().find(|(c, _)| *c == self.cfg.lang).map_or_else(|| self.cfg.lang.clone(), |(_, n)| n.clone());
+            let name = |code: &str| langs.iter().find(|(c, _)| c == code).map_or_else(|| code.to_string(), |(_, n)| n.clone());
+            let auto = trf!("same as the system ({})", name(&crate::i18n::system_language(&langs)));
+            let cur = if self.cfg.lang == crate::i18n::AUTO { auto.clone() } else { name(&self.cfg.lang) };
             egui::ComboBox::from_id_salt("interface_language").selected_text(cur).show_ui(ui, |ui| {
+                if ui.selectable_label(self.cfg.lang == crate::i18n::AUTO, auto).clicked() { self.cfg.lang = crate::i18n::AUTO.into(); }
                 for (c, n) in &langs {
                     if ui.selectable_label(self.cfg.lang == *c, n).clicked() { self.cfg.lang = c.clone(); }
                 }

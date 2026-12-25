@@ -16,6 +16,15 @@ pub use bdauthor_core::i18n::{num, tr, Table};
 pub(crate) use bdauthor_core::trf;
 static CODE: RwLock<String> = RwLock::new(String::new());
 
+/// Reglage « comme le systeme » (voir `locale`).
+pub const AUTO: &str = "auto";
+
+/// Langue de l'interface qui convient au systeme, parmi `langs` (`available`).
+pub fn system_language(langs: &[(String, String)]) -> String {
+    let codes: Vec<String> = langs.iter().map(|(c, _)| c.clone()).collect();
+    crate::locale::choose(crate::locale::preferred(), &codes)
+}
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -37,8 +46,11 @@ fn read_table(json: &str, into: &mut Table) {
     }
 }
 
-/// Choisit la langue (`"en"` : textes du code, `"fr"` : francais integre, autre : fichier du dossier `langues`).
+/// Choisit la langue (`"en"` : textes du code, `"fr"` : francais integre, `AUTO` : celle du systeme, autre : fichier du dossier
+/// `langues`).
 pub fn set_language(code: &str) {
+    let system = if code == AUTO { system_language(&available()) } else { String::new() };
+    let code = if code == AUTO { &system } else { code };
     let mut t = Table::new();
     if code == "fr" {
         read_table(FR_JSON, &mut t);
@@ -76,7 +88,7 @@ pub fn available() -> Vec<(String, String)> {
                     let name = std::fs::read_to_string(&p).ok().and_then(|s| parse(&s).ok()).and_then(|v| v.get("_name").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| code.clone());
                     Some((code, name))
                 })
-                .filter(|(c, _)| c != "en" && c != "fr")
+                .filter(|(c, _)| c != "en" && c != "fr" && c != AUTO)
                 .collect();
             extra.sort();
             out.extend(extra);

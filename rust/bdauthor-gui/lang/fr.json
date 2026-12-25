@@ -1204,6 +1204,7 @@
   "warning: {}: the item chosen for automatic launch is not a button of the disc (ignored)": "attention : {} : l'element choisi pour le lancement automatique n'est pas un bouton du disque (ignore)",
   "Automatic launch: choose an item of the page that is a button.": "Lancement automatique : choisissez un element de la page qui soit un bouton.",
   "Automatic launch": "Lancement automatique",
+  "same as the system ({})": "comme le système ({})",
   "ICC v4 profile: the PDF will be plain CMYK, not PDF/X-1a, which requires a v2 profile.": "Profil ICC v4 : le PDF sera en CMJN simple, sans la norme PDF/X-1a, qui demande un profil v2.",
   " · Automatic launch in {} s": " · Lancement automatique dans {} s",
   "Start an item if nothing is pressed": "Lancer un élément si rien n'est pressé",

@@ -83,7 +83,7 @@ L'application est organisée en onglets : **Vidéos** (contenu du disque), **Mis
 ## Réglages
 
 **Réglages généraux** (*Fichier › Configuration…*, conservés sur l'ordinateur, pas dans le projet) :
-- **langue** de l'interface ;
+- **langue** de l'interface (par défaut, celle du système) ;
 - dossier **ffmpeg** (sinon : à côté du programme, puis le `PATH`) ;
 - **dossier de polices supplémentaires** (`.ttf` et `.otf` ; ajoutées à toutes les listes de polices ; un « ? » indique les formats pris en charge) ;
 - **dossier du cache des vignettes** (taille affichée, boutons « Par défaut », « Vider » et « Ouvrir ») ;

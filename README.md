@@ -83,7 +83,7 @@ The application is organized in tabs: **Videos** (content of the disc), **Layout
 ## Settings
 
 **General settings** (*File › Settings*, stored on the computer, not in the project):
-- interface **language**;
+- interface **language** (by default, the language of the system);
 - **ffmpeg** folder (otherwise: next to the program, then the `PATH`);
 - **additional fonts folder** (`.ttf` and `.otf`; added to every font list; a "?" lists the supported formats);
 - **thumbnail cache folder** (size shown, "Default", "Clear" and "Open" buttons);
