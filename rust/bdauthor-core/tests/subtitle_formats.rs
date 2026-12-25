@@ -71,3 +71,27 @@ fn plausible_video_fps() {
     assert!(plausible_fps(0.0).is_none());
     assert!(plausible_fps(26.5).is_none());
 }
+
+#[test]
+fn srt_without_blank_lines_between_cues() {
+    let c = parse_srt("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n2\n00:00:03,000 --> 00:00:04,000\nSalut\n3\n00:00:05,000 --> 00:00:06,000\n42\n\n4\n00:00:07,000 --> 00:00:08,000\nFin\n");
+    // un nombre suivi d'une ligne vide est bien du texte
+    assert_eq!(c.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["Bonjour", "Salut", "42", "Fin"]);
+}
+
+#[test]
+fn ass_drawings_are_not_text() {
+    let d = |t: &str| parse_ass(&format!("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{t}\n"));
+    assert!(d(r"{\an7\p1}m 0 0 l 100 0 100 100 0 100{\p0}").is_empty());
+    assert_eq!(d(r"{\p2\i1}m 0 0 l 5 5{\p0} Bonjour{\i0}")[0].text, "\u{1}iBonjour\u{1}I");
+    // \pos et \pbo ne sont pas des dessins
+    assert_eq!(d(r"{\pos(10,20)\pbo5}Texte")[0].text, "Texte");
+}
+
+#[test]
+fn every_form_of_break_tag() {
+    for br in ["<br>", "<BR/>", "<Br />", "<bR >"] {
+        let c = parse_sami(&format!("<SAMI><BODY><SYNC Start=1000><P>Un{br}Deux<SYNC Start=2000><P>&nbsp;</BODY></SAMI>"));
+        assert_eq!(c[0].text, "Un\nDeux", "{br}");
+    }
+}

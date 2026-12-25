@@ -226,12 +226,27 @@ pub fn with_pos(style: &SubStyle, pos: Option<CuePos>) -> SubStyle {
     st
 }
 
+/// Replique dessinee (style deja mis a l'echelle) et rognee, qui tient dans la video : trop haute ou trop large, elle est redessinee plus
+/// petite ; ce qui depasse encore a la plus petite taille est coupe. `None` si rien n'est visible.
+pub fn draw_cue(text: &str, st: &SubStyle, renderer: &dyn Renderer, video: (u32, u32)) -> Option<RgbaImage> {
+    let mut st = st.clone();
+    let mut img = crop_visible(&renderer.subtitle(text, &st, video.0)?, 12)?.0;
+    for _ in 0..8 {
+        if (img.width <= video.0 && img.height <= video.1) || st.size <= 8 { break; }
+        let k = (video.0 as f64 / img.width as f64).min(video.1 as f64 / img.height as f64).min(0.95);
+        let sc = |v: i32| (v as f64 * k).floor() as i32;
+        st = SubStyle { size: sc(st.size).max(8), outline: sc(st.outline), shadow: sc(st.shadow), bg_pad: sc(st.bg_pad), bg_radius: sc(st.bg_radius), ..st };
+        img = crop_visible(&renderer.subtitle(text, &st, video.0)?, 12)?.0;
+    }
+    if img.width > video.0 || img.height > video.1 { img = crate::cover::crop(&img, 0, 0, video.0 as i32, video.1 as i32); }
+    Some(img)
+}
+
 /// Comme `render_cue`, avec la position propre a la replique (`None` : celle de la piste).
 pub fn render_cue_at(text: &str, style: &SubStyle, pos: Option<CuePos>, renderer: &dyn Renderer, video: (u32, u32)) -> Result<Option<SubImage>, String> {
     let st = scaled_style(&with_pos(style, pos), video.1);
-    let Some(img) = renderer.subtitle(text, &st, video.0) else { return Ok(None) };
-    let Some((img, _, _)) = crop_visible(&img, 12) else { return Ok(None) };
-    let (w, h) = (img.width.min(video.0), img.height.min(video.1));
+    let Some(img) = draw_cue(text, &st, renderer, video) else { return Ok(None) };
+    let (w, h) = (img.width, img.height);
     let (x, y) = place(&st, video, w, h);
     // paliers d'opacite : les 4 habituels (bords lisses) plus ceux de la boite et de l'ombre, pour qu'ils soient rendus exactement
     let mut levels = vec![255u8, 190, 120, 60];

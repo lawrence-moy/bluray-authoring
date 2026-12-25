@@ -791,6 +791,7 @@
   "frame rate {} not supported": "cadence {} non geree",
   "{}: positive integer expected": "{} : entier positif attendu",
   "video {}, subtitles {}: {}": "video {}, sous-titres {} : {}",
+  "   subtitles {}: {} cue(s) after the end of the video ignored": "   sous-titres {} : {} réplique(s) après la fin de la vidéo ignorée(s)",
   "   subtitles {}: no displayable cue{}": "   sous-titres {} : aucune replique affichable{}",
   " (empty track)": " (piste vide)",
   ", track ignored": ", piste ignoree",

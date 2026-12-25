@@ -66,8 +66,13 @@ fn sous_titres_decodes_par_ffmpeg() {
     ];
     let mut style = SubStyle::default();
     style.size = 90;
-    let tracks = encode_sub_tracks(&enc, &[SubSpec { lang: *b"fra", cues: cues.clone(), style: style.clone() }, SubSpec { lang: *b"eng", cues: vec![], style }], &Flat).unwrap();
+    let tracks = encode_sub_tracks(&enc, &[SubSpec { lang: *b"fra", cues: cues.clone(), style: style.clone() }, SubSpec { lang: *b"eng", cues: vec![], style: style.clone() }], &Flat).unwrap();
     assert_eq!(tracks.len(), 2);
+    // une replique dix minutes apres la fin (video de 5 s) ne change rien
+    let mut late = cues.clone();
+    late.push(Cue { start_ms: 600_000, end_ms: 602_000, text: "Trop tard".into(), pos: None });
+    let t = encode_sub_tracks(&enc, &[SubSpec { lang: *b"fra", cues: late, style: style.clone() }], &Flat).unwrap();
+    assert_eq!(t[0].specs.len(), tracks[0].specs.len());
     let (m2ts, stats) = mux_encoded_subs(&enc, *b"fra", &tracks[..1]).unwrap();
     assert!(m2ts.len() > base.len() && m2ts.len() % 192 == 0);
     assert!(stats.ecart_pcr_max_ms < 100.0);

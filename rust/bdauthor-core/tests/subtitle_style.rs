@@ -412,3 +412,27 @@ fn webvtt_cue_settings() {
     let w = bdauthor_core::pgs::with_pos(&st, p(Some(HAlign::Right), None));
     assert_eq!((w.pos, w.halign), (VPos::Top, HAlign::Right));
 }
+
+#[test]
+fn strip_notes_over_two_lines_or_never_closed() {
+    let one = |t: &str| strip_notes(&[c(0, 1000, t)]).first().map(|x| x.text.clone()).unwrap_or_default();
+    assert_eq!(one("[Musique\ndouce] Bonjour"), "Bonjour");
+    assert_eq!(one("Attends (il\nsoupire) un peu"), "Attends\nun peu");
+    assert_eq!(one("[Une\nporte]"), "");
+    assert_eq!(one("Voici (enfin presque"), "Voici (enfin presque");
+    assert_eq!(one("Voici (enfin [rires] presque"), "Voici (enfin presque");
+    assert_eq!(one("Oui (un [deux] trois) non"), "Oui non");
+    assert_eq!(one("\u{1}i[Musique\ndouce] Bonjour\u{1}I"), "\u{1}iBonjour\u{1}I");
+}
+
+#[test]
+fn text_repeated_on_several_layers_is_shown_once() {
+    // l'ombre d'abord, le texte ensuite : la mise en forme du texte est gardee
+    let m = merge(&[c(0, 1000, "\u{1}c000000Titre\u{1}C"), c(0, 1000, "\u{1}iTitre\u{1}I"), c(0, 1000, "Autre")]);
+    assert_eq!(m, vec![c(0, 1000, "\u{1}iTitre\u{1}I\nAutre")]);
+}
+
+#[test]
+fn cues_after_the_end_are_dropped() {
+    assert_eq!(until(&[c(0, 1000, "a"), c(2000, 5000, "b"), c(3000, 4000, "c")], 3000), vec![c(0, 1000, "a"), c(2000, 3000, "b")]);
+}

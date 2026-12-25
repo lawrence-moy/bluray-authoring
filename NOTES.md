@@ -105,11 +105,12 @@ Corrigés, avec un test chacun :
 - [x] Film 1920x800 réduit en 720p : `is_hd` regarde aussi la largeur.
 - [x] Restes de l'ancien disque dans le dossier de sortie : `DiscWriter::remove_stale` (disque marqué `bdauthor` seulement).
 - [x] « Nouveau », « Ouvrir » et « Projets récents » demandent quoi faire d'un projet non enregistré (`leave_project`).
+- [x] Sous-titres : réplique plus grande que l'écran redessinée plus petite (`pgs::draw_cue`, aussi dans l'aperçu) ; répliques après la
+  dernière image ignorées, avec une ligne au journal (`subtitle::until`) ; SRT sans ligne vide entre répliques ; dessins `\p1` retirés et
+  couches ASS de même texte affichées une fois (`merge`, qui n'est plus quadratique) ; indications sur deux lignes, ou jamais refermées
+  (gardées) ; toutes les formes de `<br>`.
 
 À corriger :
-- [ ] Sous-titres : image plus haute ou plus large que l'écran = objet PGS invalide (`render_cue_at` ne rogne pas `rows`) ; répliques après
-  la fin de la vidéo écrites quand même ; SRT sans ligne vide entre répliques ; dessins (`\p1`) et couches doublées en ASS ; `strip_notes`
-  sur deux lignes ou parenthèse non fermée ; `<BR/>` en SAMI.
 - [ ] Séquence d'ouverture : pas de repli sur x264 si l'encodeur matériel échoue ; la clé de cache ignore la normalisation du son.
 - [ ] Image de fond des menus : étirée sans décor, rognée avec décor.
 - [ ] Aperçus vidéo : pixels non carrés et rotation pas pris en compte dans `scaled_height` (à vérifier).

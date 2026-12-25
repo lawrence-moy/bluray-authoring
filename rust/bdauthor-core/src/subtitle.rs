@@ -276,6 +276,14 @@ fn parse_color(v: &str) -> Option<[u8; 3]> {
     })
 }
 
+/// Balise de retour a la ligne : `<br>`, `<BR/>`, `<br />`...
+fn is_break(tag: &str) -> bool { tag.trim().trim_end_matches('/').trim_end().eq_ignore_ascii_case("br") }
+
+/// Dessin vectoriel ASS : `\p1` ouvre un dessin (le texte qui suit est une liste de points), `\p0` le ferme. `None` : bloc sans `\p`.
+fn drawing_tag(blk: &str) -> Option<bool> {
+    blk.split('\\').skip(1).filter_map(|t| t.strip_prefix('p')?.trim().parse::<u32>().ok()).last().map(|n| n != 0)
+}
+
 fn html_tag(tag: &str, w: &mut Fmt) {
     let t = tag.trim();
     let (close, body) = match t.strip_prefix('/') { Some(r) => (true, r.trim()), None => (false, t) };
@@ -358,14 +366,21 @@ fn ass_block(blk: &str, w: &mut Fmt) {
 pub fn convert_markup(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let (mut out, mut cur, mut want) = (String::new(), Fmt::default(), Fmt::default());
-    let mut i = 0;
+    let (mut i, mut drawing) = (0, false);
     while i < chars.len() {
         let c = chars[i];
         if c == '<' || c == '{' {
             let close = if c == '<' { '>' } else { '}' };
             if let Some(j) = chars[i + 1..].iter().position(|&x| x == close) {
                 let inner: String = chars[i + 1..i + 1 + j].iter().collect();
-                if c == '<' { html_tag(&inner, &mut want); } else { ass_block(&inner, &mut want); }
+                if c == '{' {
+                    ass_block(&inner, &mut want);
+                    if let Some(d) = drawing_tag(&inner) { drawing = d; }
+                } else if is_break(&inner) {
+                    out.push('\n');
+                } else {
+                    html_tag(&inner, &mut want);
+                }
                 // une mise en forme qui se termine est refermee tout de suite (avant les espaces qui suivent) ; une qui commence attend le texte
                 let mut now = cur;
                 if !want.i { now.i = false; }
@@ -377,6 +392,7 @@ pub fn convert_markup(s: &str) -> String {
                 continue;
             }
         }
+        if drawing { i += 1; continue; }
         if !c.is_whitespace() { emit(&mut out, &mut cur, want); }
         out.push(c);
         i += 1;
@@ -473,6 +489,10 @@ pub fn parse_srt(text: &str) -> Vec<Cue> {
         if let Some(i) = line.find("-->") {
             let (a, b) = (parse_srt_time(&line[..i]), line[i + 3..].split_whitespace().next().and_then(parse_srt_time));
             if let (Some(a), Some(b)) = (a, b) {
+                // pas de ligne vide avant cette replique : la derniere ligne lue est son numero, pas du texte
+                if let Some((_, _, lines, _)) = cur.as_mut() {
+                    if lines.last().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit())) { lines.pop(); }
+                }
                 flush(&mut cur, &mut cues);
                 let settings: Vec<&str> = line[i + 3..].split_whitespace().skip(1).collect();
                 cur = Some((a, b, Vec::new(), vtt_pos(&settings)));
@@ -656,8 +676,7 @@ pub fn parse_sami(text: &str) -> Vec<Cue> {
                 match &class { None => class = Some(cl), Some(c0) if *c0 != cl => continue, _ => {} }
             }
         }
-        let t_body = body.replace("<br>", "\n").replace("<BR>", "\n").replace("<Br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
-        let clean = tidy(&clean_markup(&t_body));
+        let clean = tidy(&clean_markup(body));
         items.push((t, clean));
     }
     let mut cues = Vec::new();
@@ -766,6 +785,11 @@ pub fn load_cues_enc(path: &std::path::Path, fps: Option<f64>, charset: crate::c
     Ok(c)
 }
 
+/// Repliques qui commencent avant `end_ms`, coupees a cet instant.
+pub fn until(cues: &[Cue], end_ms: i64) -> Vec<Cue> {
+    cues.iter().filter(|c| c.start_ms < end_ms).map(|c| Cue { end_ms: c.end_ms.min(end_ms), ..c.clone() }).collect()
+}
+
 // ------------------------------------------------------------------ fusion
 /// Decale tous les temps ; les repliques entierement avant 0 disparaissent, celles qui chevauchent 0 sont tronquees.
 pub fn shift(cues: &[Cue], offset_ms: i64) -> Vec<Cue> {
@@ -779,6 +803,8 @@ pub fn shift(cues: &[Cue], offset_ms: i64) -> Vec<Cue> {
 
 /// Remplace les repliques qui se chevauchent par des intervalles successifs sans recouvrement : pendant un recouvrement,
 /// les textes sont affiches ensemble (un par ligne, dans l'ordre de debut). Les intervalles contigus de meme texte sont soudes.
+/// Un texte present plusieurs fois au meme moment (couches d'un fichier ASS : ombre, contour, texte) n'est affiche qu'une fois, avec la mise
+/// en forme de la derniere couche.
 pub fn merge(cues: &[Cue]) -> Vec<Cue> {
     let mut cs: Vec<&Cue> = cues.iter().filter(|c| c.end_ms > c.start_ms && !c.text.trim().is_empty()).collect();
     cs.sort_by_key(|c| (c.start_ms, c.end_ms));
@@ -786,15 +812,25 @@ pub fn merge(cues: &[Cue]) -> Vec<Cue> {
     pts.sort_unstable();
     pts.dedup();
     let mut out: Vec<Cue> = Vec::new();
+    // repliques affichees, dans l'ordre de `cs` ; `next` : premiere replique pas encore commencee
+    let (mut active, mut next): (Vec<(&Cue, String)>, usize) = (Vec::new(), 0);
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let active: Vec<&&Cue> = cs.iter().filter(|c| c.start_ms <= a && c.end_ms >= b).collect();
-        let t = active.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n");
+        active.retain(|(c, _)| c.end_ms > a);
+        while next < cs.len() && cs[next].start_ms <= a {
+            active.push((cs[next], plain_text(&cs[next].text)));
+            next += 1;
+        }
+        let mut shown: Vec<(&str, &str)> = Vec::new();
+        for (c, plain) in &active {
+            match shown.iter_mut().find(|s| s.0 == plain) { Some(s) => s.1 = &c.text, None => shown.push((plain, &c.text)) }
+        }
+        let t = shown.iter().map(|s| s.1).collect::<Vec<_>>().join("\n");
         if t.is_empty() {
             continue;
         }
         // repliques simultanees : un seul bloc de texte, a la position de la premiere qui en demande une
-        let pos = active.iter().find_map(|c| c.pos);
+        let pos = active.iter().find_map(|(c, _)| c.pos);
         match out.last_mut() {
             Some(l) if l.end_ms == a && l.text == t && l.pos == pos => l.end_ms = b,
             _ => out.push(Cue { start_ms: a, end_ms: b, text: t, pos }),
@@ -806,16 +842,26 @@ pub fn merge(cues: &[Cue]) -> Vec<Cue> {
 /// Retire les indications entre crochets `[...]` ou parentheses `(...)` (sous-titres pour sourds et malentendants) ; une replique
 /// qui n'a plus de texte disparait, une ligne vide est supprimee.
 pub fn strip_notes(cues: &[Cue]) -> Vec<Cue> {
-    fn clean_line(l: &str) -> String {
-        let (mut out, mut depth) = (String::new(), 0usize);
-        for c in l.chars() {
+    // texte sans les indications, avec les memes lignes : une indication peut en couvrir plusieurs ; jamais refermee, elle reste telle quelle
+    fn cut(text: &str) -> String {
+        let (mut open, mut spans): (Vec<usize>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
+        for (i, c) in text.char_indices() {
             match c {
-                '[' | '(' => depth += 1,
-                ']' | ')' if depth > 0 => depth -= 1,
-                _ if depth == 0 => out.push(c),
+                '[' | '(' => open.push(i),
+                ']' | ')' => {
+                    // referme la derniere du meme genre ; celles ouvertes depuis ne sont pas des indications
+                    let want = if c == ']' { b'[' } else { b'(' };
+                    if let Some(k) = open.iter().rposition(|&o| text.as_bytes()[o] == want) {
+                        spans.push((open[k], i));
+                        open.truncate(k);
+                    }
+                }
                 _ => {}
             }
         }
+        text.char_indices().filter(|&(i, c)| c == '\n' || !spans.iter().any(|s| (s.0..=s.1).contains(&i))).map(|x| x.1).collect()
+    }
+    fn clean_line(out: &str) -> String {
         // espaces doubles laisses par le retrait, et tiret de dialogue orphelin
         let t = out.split_whitespace().collect::<Vec<_>>().join(" ");
         if plain_text(&t).trim().chars().all(|c| matches!(c, '-' | '\u{2013}' | '\u{2014}' | '\u{266a}' | '\u{266b}')) { String::new() } else { t }
@@ -837,8 +883,8 @@ pub fn strip_notes(cues: &[Cue]) -> Vec<Cue> {
     cues.iter()
         .filter_map(|c| {
             let (mut lines, mut carry) = (Vec::new(), String::new());
-            for l in c.text.lines() {
-                let k = clean_line(l);
+            for (l, kept) in c.text.lines().zip(cut(&c.text).lines()) {
+                let k = clean_line(kept);
                 if k.is_empty() {
                     carry.push_str(&markers_of(l));
                 } else {

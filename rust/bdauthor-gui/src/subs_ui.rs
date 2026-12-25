@@ -6,7 +6,6 @@ use bdauthor_core::framesrc::{probe_async, Fit, FrameLoader, VideoMeta};
 use crate::timeline_ui::{Timeline, TimelineCfg};
 use bdauthor_core::model::{ProjectModel, VideoEntry};
 use bdauthor_core::palette::RgbaImage;
-use bdauthor_core::project::Renderer;
 use bdauthor_core::charset::Charset;
 use bdauthor_core::subtitle::{check_quality, clear_positions, default_language_name, load_cues, load_cues_enc, merge, next_language_id, plain_text, shift, strip_format, strip_notes, Cue, CuePos, HAlign, Language, QualityIssue, QualityLimits, SubSource, SubStyle, SubTrackCfg, VPos};
 use bdauthor_render::FontRenderer;
@@ -515,10 +514,8 @@ fn sub_sprite(r: &FontRenderer, text: &str, style: &SubStyle, pos: Option<CuePos
         let c = abs(base, &st.font);
         if c.is_file() { st.font = c.to_string_lossy().into_owned(); }
     }
-    let img = r.subtitle(text, &st, vw)?;
-    let (img, _, _) = bdauthor_core::pgs::crop_visible(&img, 12)?;
-    let (w, h) = (img.width.min(vw), img.height.min(vh));
-    let (x, y) = bdauthor_core::pgs::place(&st, (vw, vh), w, h);
+    let img = bdauthor_core::pgs::draw_cue(text, &st, r, (vw, vh))?;
+    let (x, y) = bdauthor_core::pgs::place(&st, (vw, vh), img.width, img.height);
     Some(Sprite { img, x, y })
 }
 

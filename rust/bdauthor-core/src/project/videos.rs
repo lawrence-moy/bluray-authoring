@@ -459,6 +459,11 @@ fn add_subtitles(
         specs.push(crate::film::SubSpec { lang: *tl, cues: shift(&cues, t.offset_ms), style });
     }
     let (enc, store) = crate::film::load_file(Source::M2tsFile(m2ts), &tmp.join("sous_titres.tampon"))?;
+    let end = crate::film::video_ms(&enc)?;
+    for (k, s) in specs.iter().enumerate() {
+        let late = s.cues.len() - crate::subtitle::until(&s.cues, end).len();
+        if late > 0 { (env.log)(&trf!("   subtitles {}: {} cue(s) after the end of the video ignored", k + 1, late)); }
+    }
     let tracks = crate::film::encode_sub_tracks(&enc, &specs, env.renderer)?;
     let mut kept = Vec::new();
     for (k, t) in tracks.into_iter().enumerate() {

@@ -393,6 +393,14 @@ pub struct SubSpec {
 /// Nombre maximal de pistes de sous-titres par video.
 pub const MAX_SUB_TRACKS: usize = 8;
 
+/// Duree de l'image d'un flux encode, en millisecondes (derniere image comprise).
+pub fn video_ms<D>(enc: &Encoded<D>) -> Result<i64> {
+    let pts: Vec<u64> = enc.video.iter().map(|v| v.pts).collect();
+    let fps = crate::tsclip::frame_rate(&pts).map_err(|e| Error::Format(e.0))?;
+    let (a, b) = (pts.iter().min().copied().unwrap_or(0), pts.iter().max().copied().unwrap_or(0));
+    Ok(((b - a) as f64 / 90.0 + 1000.0 / fps).round() as i64)
+}
+
 /// Rend et encode les pistes de sous-titres d'un flux encode. Le temps 0 des repliques est la premiere image de la video.
 pub fn encode_sub_tracks<D>(enc: &Encoded<D>, specs: &[SubSpec], renderer: &dyn crate::project::Renderer) -> Result<Vec<PgOut>> {
     if specs.len() > MAX_SUB_TRACKS {
@@ -403,9 +411,11 @@ pub fn encode_sub_tracks<D>(enc: &Encoded<D>, specs: &[SubSpec], renderer: &dyn 
     let fps = crate::tsclip::frame_rate(&pts).map_err(|e| Error::Format(e.0))?;
     let rate_code = crate::tsclip::FRAME_RATES.iter().find(|r| r.0 == fps).map(|r| r.2).ok_or_else(|| Error::Format(format!("cadence {fps} non geree")))?;
     let base = pts.iter().copied().min().ok_or_else(|| Error::Format("aucune image video".into()))?;
+    let end = video_ms(enc)?;
     let mut out = Vec::new();
     for sp in specs {
-        let cues = crate::subtitle::merge(&sp.cues);
+        // une replique apres la derniere image ne serait jamais affichee, et allongerait le clip
+        let cues = crate::subtitle::merge(&crate::subtitle::until(&sp.cues, end));
         let t = crate::pgs::encode_track(&cues, &sp.style, renderer, (w, h), rate_code, base, START_PTS as u64).map_err(Error::Format)?;
         out.push(PgOut { lang: sp.lang, specs: t });
     }

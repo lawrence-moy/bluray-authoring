@@ -295,3 +295,23 @@ fn rotated_items_are_drawn_turned() {
     // sur la diagonale, a 25 mm du centre
     assert!(white(img.pixel(px(70.0 + 17.0), px(45.0 + 17.0))));
 }
+
+/// Une replique plus haute ou plus large que l'ecran est redessinee plus petite : l'objet PGS se relit, a la taille declaree.
+#[test]
+fn oversized_subtitles_fit_the_screen() {
+    use bdauthor_core::pgs::{decode_sets, encode_track, render_cue};
+    use bdauthor_core::subtitle::{Cue, SubStyle};
+    let Ok(r) = FontRenderer::new() else { eprintln!("police absente : test ignore"); return };
+    let tall = (1..=20).map(|k| format!("Ligne {k}")).collect::<Vec<_>>().join("\n");
+    let huge = (1..=300).map(|k| format!("Ligne {k}")).collect::<Vec<_>>().join("\n");
+    let wide = SubStyle { shadow: 200, bg_opacity: 60, bg_pad: 200, max_width: 100, ..SubStyle::default() };
+    for (text, style) in [(tall, SubStyle::default()), (huge, SubStyle::default()), ("W".repeat(400), wide)] {
+        for video in [(1920, 1080), (1280, 720)] {
+            let im = render_cue(&text, &style, &r, video).unwrap().unwrap();
+            assert!(im.w as u32 + im.x as u32 <= video.0 && im.h as u32 + im.y as u32 <= video.1);
+            assert!(im.rows.len() == im.h as usize && im.rows.iter().all(|l| l.len() == im.w as usize));
+            let cue = Cue { start_ms: 1000, end_ms: 3000, text: text.clone(), pos: None };
+            decode_sets(&encode_track(&[cue], &style, &r, video, 1, 900_000, 900_000).unwrap()).unwrap();
+        }
+    }
+}
