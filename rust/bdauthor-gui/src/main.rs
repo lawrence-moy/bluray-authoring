@@ -829,6 +829,7 @@ impl App {
             self.win.confirm_quit = true;
         }
         if self.win.confirm_quit { self.quit_window(ctx, busy); }
+        if self.win.confirm_leave.is_some() { self.leave_window(ctx); }
         self.coherence_window(ctx);
         if self.win.show_shortcuts { help_ui::shortcuts_window(ctx, &mut self.win.show_shortcuts); }
         if self.win.show_about { self.about_window(ctx); }

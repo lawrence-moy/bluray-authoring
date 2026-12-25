@@ -77,3 +77,34 @@ fn clip_files_are_moved_or_copied() {
     std::fs::remove_dir_all(&out).unwrap();
     std::fs::remove_dir_all(&cache).unwrap();
 }
+
+#[test]
+fn files_of_the_previous_disc_are_removed() {
+    let build = |out: &PathBuf, clips: &[&str], sound: bool, maker: &[u8]| {
+        let mut w = DiscWriter::new(out).unwrap();
+        for c in clips {
+            w.insert(format!("STREAM/{c}.m2ts"), vec![1]).unwrap();
+            w.insert(format!("CLIPINF/{c}.clpi"), vec![2]).unwrap();
+            w.insert(format!("PLAYLIST/{c}.mpls"), vec![3]).unwrap();
+        }
+        if sound { w.insert("AUXDATA/sound.bdmv".into(), vec![4]).unwrap(); }
+        w.insert("index.bdmv".into(), maker.to_vec()).unwrap();
+        w.finish().unwrap();
+    };
+    let out = dir("restes");
+    build(&out, &["00000", "00001", "00002"], true, b"..bdauthor..");
+    // un fichier etranger n'est pas touche
+    std::fs::write(out.join("BDMV/STREAM/notes.txt"), b"x").unwrap();
+    build(&out, &["00000"], false, b"..bdauthor..");
+    let b = out.join("BDMV");
+    assert_eq!(names(&b.join("STREAM")), ["00000.m2ts", "notes.txt"]);
+    for d in ["CLIPINF", "BACKUP/CLIPINF"] { assert_eq!(names(&b.join(d)), ["00000.clpi"]); }
+    for d in ["PLAYLIST", "BACKUP/PLAYLIST"] { assert_eq!(names(&b.join(d)), ["00000.mpls"]); }
+    assert!(names(&b.join("AUXDATA")).is_empty());
+    std::fs::remove_dir_all(&out).unwrap();
+    // disque d'un autre logiciel : rien n'est retire
+    build(&out, &["00000", "00001"], false, b"autre");
+    build(&out, &["00000"], false, b"..bdauthor..");
+    assert_eq!(names(&b.join("STREAM")), ["00000.m2ts", "00001.m2ts"]);
+    std::fs::remove_dir_all(&out).unwrap();
+}

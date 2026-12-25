@@ -159,6 +159,10 @@ pub struct VideoInfo {
     pub refs: u32,
     /// Cadence constante (cadence de base == cadence moyenne) ?
     pub cfr: bool,
+    /// Rapport largeur / hauteur d'un pixel (0 si inconnu : pixels carres).
+    pub sar: f64,
+    /// Rotation a l'affichage, en degres (videos de telephone) ; ffmpeg la fait tout seul au decodage.
+    pub rotation: i32,
 }
 
 /// Fraction « n/d » en nombre (0 si invalide).
@@ -168,6 +172,12 @@ fn frac(s: &str) -> f64 {
         None => s.trim().parse().unwrap_or(0.0),
     }
 }
+
+/// Proportions de l'image d'un Blu-ray haute definition.
+const SCREEN: f64 = 16.0 / 9.0;
+
+/// Source haute definition : assez haute, ou assez large (un film en 2,40:1 n'a que 800 lignes environ pour 1920 points).
+fn is_hd(width: u32, height: u32) -> bool { height > 800 || width > 1440 }
 
 impl VideoInfo {
     pub fn fps(&self) -> f64 {
@@ -181,6 +191,16 @@ impl VideoInfo {
     pub fn top_first(&self) -> bool {
         !matches!(self.field_order.as_str(), "bb" | "bt")
     }
+    /// Proportions de l'image affichee (largeur / hauteur), pixels non carres et rotation compris.
+    pub fn aspect(&self) -> f64 {
+        if self.width == 0 || self.height == 0 { return SCREEN; }
+        let a = self.width as f64 / self.height as f64 * if self.sar > 0.0 { self.sar } else { 1.0 };
+        if self.rotation.rem_euclid(180) == 90 { 1.0 / a } else { a }
+    }
+    /// L'image remplit un ecran 16/9, a 1 % pres (1920x1088, 854x480...) ; sinon elle est encadree de bandes noires.
+    pub fn fills_screen(&self) -> bool { (self.aspect() / SCREEN - 1.0).abs() < 0.01 }
+    /// Hauteur a donner a `pick_target` quand on ne garde pas la largeur : 1080 au moins pour une source haute definition.
+    pub fn format_height(&self) -> u32 { if is_hd(self.width, self.height) { self.height.max(1080) } else { self.height } }
 }
 
 /// Analyse la sortie `-of flat` de ffprobe : cles `streams.stream.N.champ` et `format.champ`.
@@ -232,13 +252,16 @@ pub fn parse_probe_flat(text: &str) -> Result<VideoInfo> {
             // ffprobe ne donne pas d'avg_frame_rate pour certains conteneurs : on le tient alors pour constant
             a == 0.0 || (r - a).abs() <= r * 0.002
         },
+        sar: get(video, "sample_aspect_ratio").split_once(':').map_or(0.0, |(a, b)| frac(&format!("{a}/{b}"))),
+        rotation: video.iter().find(|(k, _)| k.starts_with("side_data_list.") && k.ends_with(".rotation"))
+            .and_then(|(_, v)| v.parse::<f64>().ok()).map_or(0, |r| r.round() as i32),
     })
 }
 
 pub fn probe(tools: &Tools, src: &Path) -> Result<VideoInfo> {
     let mut c = Command::new(&tools.ffprobe);
     c.args(["-v", "error", "-of", "flat", "-show_entries"])
-        .arg("stream=index,codec_type,codec_name,profile,level,refs,width,height,r_frame_rate,avg_frame_rate,pix_fmt,color_range,field_order:format=duration")
+        .arg("stream=index,codec_type,codec_name,profile,level,refs,width,height,r_frame_rate,avg_frame_rate,pix_fmt,color_range,field_order,sample_aspect_ratio:stream_side_data=rotation:format=duration")
         .arg(src);
     no_window(&mut c);
     let out = c.output()?;
@@ -285,13 +308,12 @@ pub fn pick_target(width: u32, height: u32, fps: f64) -> Target {
 /// Comme `pick_target`, en tenant compte d'une source entrelacee (`Some(trame du haut en premier ?)`).
 /// Formats Blu-ray : 1080p23,976/24, 1080i50/59,94 (dont PsF pour 25p/29,97p), 720p23,976/24/50/59,94.
 pub fn pick_target_scan(width: u32, height: u32, fps: f64, interlaced: Option<bool>) -> Target {
-    let _ = width;
     let t = |w, h, f, l, scan, deinterlace| Target { width: w, height: h, fps: f, label: l, scan, deinterlace };
     let p = Scan::Progressive;
     // une source entrelacee annoncee en trames par seconde (50, 59,94) a la moitie en images
     let fps = if interlaced.is_some() && fps >= 45.0 { fps / 2.0 } else { fps };
     let near = |a: f64| (fps - a).abs() < 0.6;
-    let hd = height > 800;
+    let hd = is_hd(width, height);
     if let Some(top) = interlaced {
         let sc = if top { Scan::Tff } else { Scan::Bff };
         if hd && near(25.0) { return t(1920, 1080, "25", "1080i50", sc, false); }
@@ -605,9 +627,21 @@ fn target_of(info: &VideoInfo) -> Target {
 fn video_filter(info: &VideoInfo, tg: &Target) -> String {
     let interl = matches!(tg.scan, Scan::Tff | Scan::Bff);
     let pre = if tg.deinterlace { "bwdif=mode=send_field," } else { "" };
+    let (w, h) = (tg.width, tg.height);
+    // image qui n'est pas en 16/9 : agrandie sans la deformer, puis centree entre des bandes noires. `dar` : proportions de l'image
+    // decodee (pixels non carres et rotation compris). En entrelace, l'image commence sur un multiple de 4 lignes, pour garder
+    // l'ordre des trames (couleur comprise, qui a deux fois moins de lignes).
+    let step = if interl { 4 } else { 2 };
+    let (size, frame) = if info.fills_screen() {
+        // pixels carres : un lecteur de salon ignore un autre rapport
+        (format!("{w}:{h}"), if (info.aspect() - SCREEN).abs() > 1e-6 || info.rotation != 0 { ",setsar=1".to_string() } else { String::new() })
+    } else {
+        (format!("w='min({w},trunc({h}*dar/2+0.5)*2)':h='min({h},trunc({w}/dar/{step}+0.5)*{step})'"),
+         format!(",pad={w}:{h}:'trunc((ow-iw)/4)*2':'trunc((oh-ih)/{0})*{step}':color=black,setsar=1", 2 * step))
+    };
     format!(
-        "{pre}fps={},scale={}:{}:in_range={}:in_color_matrix=bt709:out_range=tv:out_color_matrix=bt709{},format=yuv420p",
-        tg.fps, tg.width, tg.height, if info.full_range { "pc" } else { "tv" }, if interl { ":interl=1" } else { "" }
+        "{pre}fps={},scale={size}:in_range={}:in_color_matrix=bt709:out_range=tv:out_color_matrix=bt709{}{frame},format=yuv420p",
+        tg.fps, if info.full_range { "pc" } else { "tv" }, if interl { ":interl=1" } else { "" }
     )
 }
 
@@ -1171,6 +1205,15 @@ mod tests {
         assert!(line.contains("fps=60000/1001,scale=1280:720:in_range=tv:in_color_matrix=bt709:out_range=tv:out_color_matrix=bt709,format=yuv420p"));
         assert!(line.contains("bluray-compat=1:keyint=30:open-gop=0:aud=1:nal-hrd=vbr:vbv-maxrate=30000:vbv-bufsize=30000:level=4.1:bframes=3"));
         assert!(line.ends_with("-c:a ac3 -b:a 192k -ar 48000 -ac 2 -f mpegts -pes_payload_size 0 out.ts"));
+        // une image qui n'est pas en 16/9 n'est jamais etiree : bandes noires (calees sur 4 lignes en entrelace)
+        let scope = VideoInfo { height: 800, width: 1920, fps_num: 24000, ..info.clone() };
+        let (a, t) = encode_args(Path::new("in.mp4"), Path::new("out.ts"), &scope, &EncodeOpts::default());
+        assert!(t.label == "1080p" && a.join(" ").contains(",pad=1920:1080:") && !scope.fills_screen());
+        assert_eq!(scope.format_height(), 1080);
+        for (w, h, sar, rotation, fills) in [(720, 576, 64.0 / 45.0, 0, true), (720, 576, 16.0 / 15.0, 0, false), (1440, 1080, 4.0 / 3.0, 0, true),
+                                             (1920, 1080, 0.0, -90, false), (1920, 1080, 1.0, 180, true), (1920, 1088, 1.0, 0, true), (854, 480, 0.0, 0, true)] {
+            assert_eq!(VideoInfo { width: w, height: h, sar, rotation, ..info.clone() }.fills_screen(), fills, "{w}x{h} {sar} {rotation}");
+        }
         // sans audio : piste muette ; entrelace : options de codage entrelace
         let muet = VideoInfo { has_audio: false, ..info.clone() };
         let l2 = encode_args(Path::new("in.mp4"), Path::new("out.ts"), &muet, &EncodeOpts::default()).0.join(" ");
@@ -1485,6 +1528,10 @@ pub fn copy_blockers(info: &VideoInfo) -> Vec<String> {
             p.push(trf!("frame rate {} (a Blu-ray needs {})", format!("{fps:.3}"), format!("{want:.3}")));
         }
     }
+    // image a tourner, ou pixels non carres : un lecteur de salon ne corrige ni l'un ni l'autre
+    if info.rotation != 0 || (info.sar > 0.0 && (info.sar - 1.0).abs() > 0.001) {
+        p.push(tr("rotated picture or non-square pixels").to_string());
+    }
     // niveau 4.1 : 4 images de reference en 1080, 9 en 720
     let max_refs = if info.height > 720 { 4 } else { 9 };
     if info.refs > max_refs {
@@ -1592,6 +1639,8 @@ mod copie_tests {
         assert_eq!(copy_blockers(&i).len(), 2);
         let mut i = conforme(); i.width = 1920; i.height = 800; // 2,40:1 non anamorphose : taille non admise
         assert!(copy_blockers(&i).iter().any(|m| m.contains("1920x800")), "{:?}", copy_blockers(&i));
+        let mut i = conforme(); i.rotation = 180;
+        assert_eq!(copy_blockers(&i).len(), 1);
         let mut i = conforme(); i.fps_num = 25; i.fps_den = 1; // 1080p25 : doit passer en PsF
         assert!(!copy_blockers(&i).is_empty());
         let mut i = conforme(); i.cfr = false; i.full_range = true; i.refs = 6;

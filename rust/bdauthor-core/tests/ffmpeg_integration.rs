@@ -74,3 +74,44 @@ fn annulation_et_erreurs() {
     cancel.store(false, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Un carre blanc au centre de la source garde ses proportions (en 16:15, 200 pixels de large en valent 213), et les bandes sont noires ; pixels carres en sortie.
+#[test]
+fn pictures_are_never_stretched() {
+    let Ok(tools) = Tools::locate() else { eprintln!("ffmpeg absent : test ignore"); return };
+    let dir = workdir("bandes");
+    let run = |a: &[&str]| assert!(Command::new(&tools.ffmpeg).args(["-y", "-v", "error"]).args(a).status().unwrap().success(), "{a:?}");
+    // (taille, cadence, options du filtre, entrelace, rotation) -> (sortie, taille du carre, un point dans une bande noire)
+    type Case = (&'static str, &'static str, &'static str, bool, &'static str, (u32, u32), (u32, u32), Option<(u32, u32)>);
+    let cases: [Case; 6] = [
+        ("1920x800", "24000/1001", "", false, "0", (1920, 1080), (200, 200), Some((960, 70))),
+        ("720x576", "25", ",setsar=16/15", false, "0", (1280, 720), (266, 250), Some((80, 360))),
+        ("1080x1920", "30", "", false, "0", (1920, 1080), (112, 112), Some((300, 540))),
+        ("1920x1080", "30", "", false, "90", (1920, 1080), (112, 112), Some((300, 540))),
+        ("1920x800", "25", "", true, "0", (1920, 1080), (200, 200), Some((960, 70))),
+        ("1920x1080", "24000/1001", "", false, "0", (1920, 1080), (200, 200), None),
+    ];
+    for (k, (size, rate, extra, interlaced, rot, want, side, bar)) in cases.into_iter().enumerate() {
+        let (src, flat, ts, raw) = (dir.join(format!("{k}.mp4")), dir.join(format!("{k}p.mp4")), dir.join(format!("{k}.ts")), dir.join(format!("{k}.raw")));
+        let vf = format!("drawbox=x=(iw-200)/2:y=(ih-200)/2:w=200:h=200:color=white:t=fill{extra}");
+        let mut a = vec!["-f", "lavfi", "-i"];
+        let input = format!("color=c=blue:size={size}:rate={rate}:duration=0.4");
+        a.extend([input.as_str(), "-vf", &vf, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]);
+        if interlaced { a.extend(["-flags", "+ildct+ilme", "-x264-params", "tff=1"]); }
+        a.push(flat.to_str().unwrap());
+        run(&a);
+        run(&["-display_rotation", rot, "-i", flat.to_str().unwrap(), "-c", "copy", src.to_str().unwrap()]);
+        let info = probe(&tools, &src).unwrap();
+        assert_eq!((info.interlaced(), info.rotation.rem_euclid(180)), (interlaced, rot.parse::<i32>().unwrap()), "{size} {info:?}");
+        encode_to_ts(&tools, &src, &ts, &info, &EncodeOpts { preset: "ultrafast".into(), ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let o = probe(&tools, &ts).unwrap();
+        assert_eq!(((o.width, o.height), o.sar), (want, 1.0), "{size}");
+        run(&["-i", ts.to_str().unwrap(), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", raw.to_str().unwrap()]);
+        let d = std::fs::read(&raw).unwrap();
+        let at = |x: u32, y: u32| d[(y * want.0 + x) as usize];
+        let (w, h) = ((0..want.0).filter(|&x| at(x, want.1 / 2) > 150).count() as u32, (0..want.1).filter(|&y| at(want.0 / 2, y) > 150).count() as u32);
+        assert!(w.abs_diff(side.0) <= 3 && h.abs_diff(side.1) <= 3, "{size} {rot} : carre de {w} x {h}, {side:?} attendu");
+        if let Some((x, y)) = bar { assert!(at(x, y) <= 18, "{size} {rot} : bande a {}", at(x, y)); }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

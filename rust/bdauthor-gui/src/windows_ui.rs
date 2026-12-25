@@ -3,8 +3,12 @@
 use crate::i18n::{tr, trf};
 use crate::{age_text, audio_ui, chapters_ui, clean, frame_ui, subs_ui, App, Config};
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// Ce que l'utilisateur a demande et qui remplace le projet ouvert.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Leave { New, Open, Recent(PathBuf) }
 
 /// Fenetres ouvertes, et demandes en attente de leur ouverture.
 pub(crate) struct Windows {
@@ -26,6 +30,8 @@ pub(crate) struct Windows {
     /// fenetre « Quitter sans enregistrer ? » ; `quit_ok` : la fermeture est confirmee
     pub(crate) confirm_quit: bool,
     pub(crate) quit_ok: bool,
+    /// projet a quitter pour un autre, en attente de la reponse sur les modifications non enregistrees
+    pub(crate) confirm_leave: Option<Leave>,
     /// fenetre d'apercu du rendu d'une piste de sous-titres
     pub(crate) sub_preview: Option<subs_ui::SubPreview>,
     /// fenetre d'ecoute d'une piste audio
@@ -55,6 +61,7 @@ impl Default for Windows {
             confirm_remove: None,
             confirm_quit: false,
             quit_ok: false,
+            confirm_leave: None,
             sub_preview: None,
             audio_preview: None,
             chapter_editor: None,
@@ -87,6 +94,44 @@ impl App {
             Some(_) => self.win.confirm_quit = false,
             None => {}
         }
+    }
+
+    /// Quitte le projet ouvert pour un autre ; s'il n'est pas enregistre, la question est d'abord posee.
+    pub(crate) fn leave_project(&mut self, to: Leave) {
+        if self.dirty { self.win.confirm_leave = Some(to); return; }
+        self.go_to(to);
+    }
+
+    fn go_to(&mut self, to: Leave) {
+        match to {
+            Leave::New => self.new_project(),
+            Leave::Open => self.open(),
+            Leave::Recent(p) => self.open_path(p),
+        }
+    }
+
+    /// Reponse a la question : 2 enregistrer puis continuer, 1 continuer sans enregistrer, 0 annuler.
+    pub(crate) fn answer_leave(&mut self, choice: u8) {
+        let Some(to) = self.win.confirm_leave.take() else { return };
+        // enregistrement annule ou impossible : on reste sur le projet
+        if choice == 0 || (choice == 2 && !self.save(false)) { return; }
+        self.go_to(to);
+    }
+
+    /// Fenetre « Enregistrer le projet ? », avant d'en ouvrir un autre.
+    pub(crate) fn leave_window(&mut self, ctx: &egui::Context) {
+        let mut choice: Option<u8> = None;
+        egui::Window::new(tr("Save the project?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            ui.label(tr("The project has unsaved changes."));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr("Save and continue")).clicked() { choice = Some(2); }
+                if ui.button(tr("Continue without saving")).clicked() { choice = Some(1); }
+                if ui.button(tr("Cancel")).clicked() { choice = Some(0); }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { choice = Some(0); }
+        if let Some(c) = choice { self.answer_leave(c); }
     }
 
     /// Fenetre « A propos ».

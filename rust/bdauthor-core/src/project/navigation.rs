@@ -108,7 +108,7 @@ fn objects(look: &Look, idle: &[Option<Idle>], play_all: Option<u32>, intro: Opt
     };
     files.insert("MovieObject.bdmv".into(), MovieObjectBdmv { version: "0100".into(), objects: objs }.pack())?;
     let title_objs: Vec<u16> = (1..=t.total as u16).collect();
-    files.insert("index.bdmv".into(), make_index(first_play, 0, &title_objs, b"bdauthor"))?;
+    files.insert("index.bdmv".into(), make_index(first_play, 0, &title_objs, crate::disc::MAKER))?;
     Ok(())
 }
 

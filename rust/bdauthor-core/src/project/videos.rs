@@ -412,6 +412,8 @@ fn cache_key_with(path: &Path, lang: [u8; 3], o: &EncodeOpts, info: &ffmpeg::Vid
     if !matches!(tg.label, "1080p" | "720p59.94" | "720p50" | "720p59.94 (cadence doublee)" | "720p24") {
         s.push_str(&format!("|cible={}", tg.label));
     }
+    // image encadree de bandes noires, ou film large passe de 720 a 1080 lignes : les encodages d'avant (etires) ne servent plus
+    if !info.fills_screen() || (info.width > 1440 && info.height <= 800) || info.rotation != 0 { s.push_str("|cadre"); }
     if !extra.is_empty() { s.push_str(&format!("|audio={extra}")); }
     // encodeur materiel : son encodage n'est pas celui de x264 (cle a part)
     if o.uses_hw(tg.scan) { s.push_str(&format!("|enc={}", o.encoder.name())); }

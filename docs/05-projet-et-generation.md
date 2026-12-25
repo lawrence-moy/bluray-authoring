@@ -107,6 +107,8 @@ Pendant la génération :
 
 > **Commandes ffmpeg complètes** : pour diagnostiquer un encodage, cochez dans **Fichier › Configuration…** « Afficher les commandes ffmpeg complètes dans le journal de génération ». Chaque commande est alors écrite après un signe ».
 
+Générer de nouveau dans le même dossier remplace le disque précédent : les clips et les playlists qui ne servent plus sont retirés (seulement si ce disque a été fait par bdauthor), les autres fichiers du dossier sont laissés.
+
 ## Tester et graver
 
 - **Tester** : ouvrez le dossier produit dans un logiciel de lecture Blu-ray (VLC, par exemple) pour vérifier la lecture et les menus. Pour un test complet, gravez un **BD-RE** (réinscriptible) et essayez-le sur votre lecteur de salon.

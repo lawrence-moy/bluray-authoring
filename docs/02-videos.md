@@ -13,6 +13,8 @@ L'onglet **Vidéos** décrit le contenu du disque. À gauche, la liste des vidé
 
 Une vidéo dont le fichier est introuvable apparaît avec « (inconnue) ».
 
+Une vidéo qui n'est pas en 16:9 (film en 2,40:1, ancienne vidéo en 4:3, vidéo verticale de téléphone) garde ses proportions : elle est centrée entre des **bandes noires**.
+
 ## Titre et vignette
 
 - **Titre dans le menu** : le nom affiché sous la vignette dans les menus (par défaut, le nom du fichier).

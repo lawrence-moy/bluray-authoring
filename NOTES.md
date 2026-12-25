@@ -97,6 +97,23 @@ Au fil de l'eau :
 - [ ] Documentation : séparer ce fichier en architecture, décisions et tâches ; la section 3 décrit encore la version Python.
   `README_EN.md` et `README_GITHUB.md` semblent être d'anciennes copies ; code Python (`bdauthor/`, `tests/`) à archiver.
 
+## Recherche de bugs (25/12/2026)
+
+Corrigés, avec un test chacun :
+- [x] Image étirée quand la source n'est pas en 16:9 : `video_filter` garde les proportions (pixels non carrés et rotation compris),
+  ajoute des bandes noires et sort des pixels carrés ; clé de cache changée pour ces seules sources (`|cadre`).
+- [x] Film 1920x800 réduit en 720p : `is_hd` regarde aussi la largeur.
+- [x] Restes de l'ancien disque dans le dossier de sortie : `DiscWriter::remove_stale` (disque marqué `bdauthor` seulement).
+- [x] « Nouveau », « Ouvrir » et « Projets récents » demandent quoi faire d'un projet non enregistré (`leave_project`).
+
+À corriger :
+- [ ] Sous-titres : image plus haute ou plus large que l'écran = objet PGS invalide (`render_cue_at` ne rogne pas `rows`) ; répliques après
+  la fin de la vidéo écrites quand même ; SRT sans ligne vide entre répliques ; dessins (`\p1`) et couches doublées en ASS ; `strip_notes`
+  sur deux lignes ou parenthèse non fermée ; `<BR/>` en SAMI.
+- [ ] Séquence d'ouverture : pas de repli sur x264 si l'encodeur matériel échoue ; la clé de cache ignore la normalisation du son.
+- [ ] Image de fond des menus : étirée sans décor, rognée avec décor.
+- [ ] Aperçus vidéo : pixels non carrés et rotation pas pris en compte dans `scaled_height` (à vérifier).
+
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 
 - Décisions (01/12/2026) : **un modèle commun** à tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de

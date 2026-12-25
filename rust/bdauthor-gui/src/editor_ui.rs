@@ -59,7 +59,7 @@ impl Worker {
                 let ev = match (&tools, job) {
                     (Err(e), _) => Event::Error(trf!("ffmpeg not found: {}", e)),
                     (Ok(t), Job::Probe { key, path }) => match probe(t, &path) {
-                        Ok(i) => Event::Duration(key, i.duration_s, i.height, i.fps()),
+                        Ok(i) => Event::Duration(key, i.duration_s, i.format_height(), i.fps()),
                         Err(e) => { let m = trf!("Cannot read {}: {}", key, e); Event::ProbeFailed(key, m) }
                     },
                     (Ok(t), Job::ProbeAudio { key, path }) => match bdauthor_core::ffmpeg::probe_duration(t, &path) {

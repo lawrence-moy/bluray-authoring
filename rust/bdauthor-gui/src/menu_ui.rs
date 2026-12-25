@@ -1,5 +1,6 @@
 //! Barre du haut : menus Fichier, Edition et A propos, choix de l'onglet, nom du projet et jauge du disque.
 use crate::i18n::{tr, trf};
+use crate::windows_ui::Leave;
 use crate::{burn, clean, App, Mode};
 use eframe::egui;
 use std::path::PathBuf;
@@ -39,8 +40,8 @@ impl App {
     /// Menu Fichier : projets, gravure, reglages, fermeture.
     fn file_menu(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.add_enabled_ui(!busy, |ui| {
-            if ui.button(tr("New project")).clicked() { self.new_project(); ui.close_menu(); }
-            if ui.button(tr("Open project…")).clicked() { ui.close_menu(); self.open(); }
+            if ui.button(tr("New project")).clicked() { ui.close_menu(); self.leave_project(Leave::New); }
+            if ui.button(tr("Open project…")).clicked() { ui.close_menu(); self.leave_project(Leave::Open); }
             let mut chosen: Option<PathBuf> = None;
             ui.add_enabled_ui(!self.cfg.recent.is_empty(), |ui| {
                 ui.menu_button(tr("Recent projects"), |ui| {
@@ -53,7 +54,7 @@ impl App {
                     if ui.button(tr("Clear the list")).clicked() { self.cfg.recent.clear(); self.cfg.save(); ui.close_menu(); }
                 });
             });
-            if let Some(p) = chosen { ui.close_menu(); self.open_path(p); }
+            if let Some(p) = chosen { ui.close_menu(); self.leave_project(Leave::Recent(p)); }
             if ui.add(egui::Button::new(tr("Save")).shortcut_text("Ctrl+S")).clicked() { ui.close_menu(); self.save(false); }
             if ui.button(tr("Save as…")).clicked() { ui.close_menu(); self.save(true); }
         });

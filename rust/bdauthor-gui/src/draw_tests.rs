@@ -140,3 +140,31 @@ fn videos_are_moved_and_removed() {
     a.move_or_remove(0, None);
     assert_eq!(a.sel, None);
 }
+
+/// Un projet modifie n'est pas remplace sans une reponse ; un projet enregistre l'est tout de suite.
+#[test]
+fn unsaved_project_is_not_dropped_silently() {
+    use crate::windows_ui::Leave;
+    let mut a = app();
+    a.dirty = true;
+    a.leave_project(Leave::New);
+    assert_eq!((a.model.videos.len(), a.win.confirm_leave.clone()), (2, Some(Leave::New)));
+    assert_shows(&draw(&mut a), &[tr("Save and continue"), tr("Continue without saving")]);
+    a.answer_leave(0);
+    assert_eq!((a.model.videos.len(), a.dirty, a.win.confirm_leave.clone()), (2, true, None));
+    // enregistrer : le fichier est ecrit avant de passer a la suite
+    let p = std::env::temp_dir().join(format!("bdauthor_quitter_{}.json", std::process::id()));
+    a.path = Some(p.clone());
+    a.leave_project(Leave::New);
+    a.answer_leave(2);
+    assert!(a.model.videos.is_empty() && !a.dirty && a.path.is_none());
+    assert_eq!(ProjectModel::from_json(&std::fs::read_to_string(&p).unwrap()).unwrap().videos.len(), 2);
+    // sans enregistrer, puis projet non modifie : ouvert sans question
+    a.dirty = true;
+    a.leave_project(Leave::Recent(p.clone()));
+    a.answer_leave(1);
+    assert_eq!((a.model.videos.len(), a.dirty), (2, false));
+    a.leave_project(Leave::New);
+    assert!(a.model.videos.is_empty() && a.win.confirm_leave.is_none());
+    std::fs::remove_file(&p).unwrap();
+}
