@@ -51,6 +51,7 @@ pub mod playback;
 pub mod project;
 pub mod png;
 pub mod reader;
+pub mod relocate;
 pub mod rotate;
 pub mod style;
 pub mod subtitle;

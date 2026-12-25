@@ -115,6 +115,21 @@ Corrigés, avec un test chacun :
 - [x] Aperçus : pixels non carrés et rotation pris en compte (`VideoInfo::display_size`) ; l'aperçu des sous-titres montre l'image comme sur
   le disque, bandes noires comprises (`Fit::Screen`).
 
+Seconde recherche (simulateur, éditeurs de menus et de jaquette, export PDF), corrigés avec un test chacun :
+- [x] Suppr effaçait aussi des éléments d'une sélection multiple précédente : tout choix d'un seul élément passe par `EditorUi::select`.
+- [x] « Enregistrer sous » dans un autre dossier : `relocate::Relocation` réécrit les chemins relatifs (projet, historiques,
+  presse-papiers). **Tout nouveau champ de fichier doit y être ajouté** (et dans `tests/relocate.rs`). Rien n'est copié ; le chemin
+  relatif de l'image ISO à produire suit le nouveau dossier.
+- [x] Plantage en tirant la poignée d'un élément à moins de 16 px du bord (`editor::dragged_rect`).
+- [x] Export de la jaquette refusé si une image visible manque (`FontRenderer::missing_images`), comme pour l'image de fond.
+- [x] Tableau d'informations dont la seule vidéo est retirée : vide (`cover::NO_VIDEO`, écrit 0), et non toutes les vidéos.
+- [x] Image de vidéo de la jaquette : le fichier temporaire dépend du chemin complet, de la taille et de la date de la vidéo.
+- [x] Ouvrir un projet oublie ce qui a été lu pour le précédent (`forget_media`).
+- [x] Titre du PDF : accents (UTF-16) et parenthèses gardés (`pdf::pdf_string`).
+- [x] Texte cliquable vide signalé ; image cliquable d'une vidéo à choisir : plus un bouton dans le simulateur, comme sur le disque.
+- Reste : le simulateur n'imite pas le lancement automatique d'une page ; conversion ICC et fenêtres audio, sous-titres et
+  chapitres pas relues en détail.
+
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 
 - Décisions (01/12/2026) : **un modèle commun** à tout le projet (`design::Popup` dans `Designs::popup`, clé JSON `popup` de

@@ -51,7 +51,7 @@ impl App {
                 ui.label(egui::RichText::new(tr("Pop-up menu: shown over the video being played (preview on an image of the video chosen in the page settings)")).weak());
             } else if ui.button(tr("▶ Simulate the remote control")).on_hover_text(tr("Browse the menu as on a player: arrows, Enter, Esc, P for the pop-up menu during a video")).clicked() {
                 self.ed.sim = Some(crate::sim_ui::Sim::default());
-                self.ed.sel_item = None;
+                self.ed.select(None);
                 self.ed.drag = None;
                 self.ed.edit_gen += 1;
             }
@@ -113,7 +113,7 @@ impl App {
             if ui.button(tr("Create the pop-up menu")).on_hover_text(tr("A translucent band at the bottom of the screen with the first chapters of the video being played and a “Close” button; everything stays editable")).clicked() {
                 bdauthor_core::editor::page_set_mut(&mut self.model.designs, self.ed.menu).push(bdauthor_core::editor::starter_popup_page());
                 self.ed.cur = Some(PageRef(0));
-                self.ed.sel_item = None;
+                self.ed.select(None);
                 self.bump();
             }
             crate::help(ui, tr("The pop-up menu opens over the video with the remote's POP UP MENU key, without stopping it: chapters, audio and subtitles, back to the main menu…"));
@@ -172,7 +172,7 @@ impl App {
         if let Some(it) = add {
             let layer = self.target_layer(&info);
             if let Some(d) = info.design_mut(&mut self.model.designs) {
-                self.ed.sel_item = Some(insert_item(d, it, layer));
+                self.ed.select(Some(insert_item(d, it, layer)));
                 self.bump();
             }
         }
@@ -332,7 +332,7 @@ impl App {
                     if let Some(it) = dropped {
                         let layer = self.target_layer(&info);
                         if let Some(d) = info.design_mut(&mut self.model.designs) {
-                            self.ed.sel_item = Some(insert_item(d, it, layer));
+                            self.ed.select(Some(insert_item(d, it, layer)));
                             self.bump();
                         }
                     }
@@ -488,7 +488,7 @@ impl App {
             let mut act = None;
             resp.context_menu(|ui| act = item_menu(ui));
             if let (Some(dup), Some(d)) = (act, info.design_mut(&mut self.model.designs)) {
-                self.ed.sel_item = item_edit(d, s, dup);
+                self.ed.select(item_edit(d, s, dup));
                 self.bump();
             }
         }

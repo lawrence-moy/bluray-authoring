@@ -266,3 +266,17 @@ fn automatic_launch_is_saved_and_checked() {
     d.idle = None;
     assert!(!d.to_value().to_pretty().contains("lancement_auto"));
 }
+
+/// Bouton sans rien a dessiner : signale (texte vide) ou absent, comme sur le disque (image d'une video a choisir).
+#[test]
+fn clickable_items_with_nothing_to_draw() {
+    use bdauthor_core::action::{button_action, Place};
+    use bdauthor_core::design::{Item, Kind, PageDesign, Target, VideoFrame};
+    let at = Place { popup: false, page: 0, pages: 1, home: 0, videos: 1, chapters: None };
+    let text = |t: &str| { let mut it = Item::text(t, 100, 100, 200, 60, 40); if let Kind::Text { link, .. } = &mut it.kind { *link = Some(Target::Main(0)); } it };
+    let warnings = |it: Item| PageDesign { items: vec![it], ..Default::default() }.validate(0, 1, 1).len();
+    assert_eq!((warnings(text(" ")), warnings(text("ok"))), (1, 0));
+    let image = |video| { let mut it = text(""); it.kind = Kind::Image { path: String::new(), link: Some(Target::Main(0)), frame: Some(VideoFrame { video, at: 0.0, crop: None }) }; it };
+    assert!(button_action(&image(None), &at).is_none() && button_action(&image(Some(3)), &at).is_none());
+    assert!(button_action(&image(Some(0)), &at).is_some());
+}

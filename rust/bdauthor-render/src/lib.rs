@@ -667,6 +667,21 @@ impl FontRenderer {
         }
     }
 
+    /// Images de la feuille qui ne pourront pas etre dessinees (`render_sheet` les ignore) : fichier absent ou illisible, image de video
+    /// non extraite. Les elements caches et ceux dont l'image reste a choisir ne comptent pas.
+    pub fn missing_images(&self, doc: &dyn bdauthor_core::cover::SheetDoc, project_dir: &Path, vars: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+        use bdauthor_core::cover::{frame_key, layer_state, CoverKind};
+        doc.items().iter().filter(|it| layer_state(doc.layers(), it.layer).0).filter_map(|it| match &it.kind {
+            CoverKind::Image { path } if !path.is_empty() && self.cached_image(&project_dir.join(path)).is_err() => Some(path.clone()),
+            CoverKind::VideoImage { frame } => {
+                let key = frame_key(frame)?;
+                let ok = vars.get(&key).is_some_and(|p| self.cached_image(Path::new(p)).is_ok());
+                (!ok).then(|| bdauthor_core::trf!("image of video {}", frame.video.map_or(0, |v| v + 1)))
+            }
+            _ => None,
+        }).collect()
+    }
+
     /// Feuille entiere (jaquette ou etiquette, fond perdu compris) a `dpi` points par pouce : zones colorees, image de fond, puis
     /// elements dans leur ordre ; `vars` remplit les champs automatiques des textes.
     /// Un element tourne est dessine a plat sur un calque transparent, tourne (avec lissage) autour de son pivot, puis pose.

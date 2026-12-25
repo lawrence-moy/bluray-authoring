@@ -168,3 +168,123 @@ fn unsaved_project_is_not_dropped_silently() {
     assert!(a.model.videos.is_empty() && a.win.confirm_leave.is_none());
     std::fs::remove_file(&p).unwrap();
 }
+
+/// Deux pages de trois textes, a cote d'un fichier de projet.
+fn two_pages() -> App {
+    let t = |n: &str, x: i32| format!(r#"{{"type":"texte","text":"{n}","name":"{n}","size":40,"x":{x},"y":300,"w":200,"h":60}}"#);
+    let page = |n: [&str; 3]| format!(r#"{{"items":[{},{},{}]}}"#, t(n[0], 100), t(n[1], 400), t(n[2], 700));
+    let mut a = app();
+    a.model = ProjectModel::from_json(&format!(r#"{{"videos":[{{"file":"un.mp4"}}],"layout":{{"pages":[{},{}]}}}}"#, page(["AAA", "BBB", "CCC"]), page(["DDD", "EEE", "FFF"]))).unwrap();
+    a.mode = Mode::MiseEnPage;
+    a.reset_editor();
+    a.ed.cur = Some(PageRef(0));
+    for k in 0..2 { a.ed.tree_pages.insert(k, true); }
+    a
+}
+
+/// Cadres a l'ecran des textes qui contiennent `w`.
+fn find(s: &egui::Shape, w: &str, out: &mut Vec<egui::Rect>) {
+    match s {
+        egui::Shape::Text(t) if t.galley.text().contains(w) => out.push(t.visual_bounding_rect()),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, w, out)),
+        _ => {}
+    }
+}
+
+/// Un clic dans la liste remplace la selection multiple : Suppr n'efface que l'element clique, sur la meme page ou une autre.
+#[test]
+fn a_click_in_the_list_replaces_the_multiple_selection() {
+    for (target, left) in [("CCC", [vec!["AAA", "BBB"], vec!["DDD", "EEE", "FFF"]]), ("FFF", [vec!["AAA", "BBB", "CCC"], vec!["DDD", "EEE"]])] {
+        let mut a = two_pages();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut step = |a: &mut App, events: Vec<egui::Event>| {
+            time += 0.5;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 3000.0))), time: Some(time), events, ..Default::default() };
+            let mut found = Vec::new();
+            for s in &ctx.run(input, |ctx| a.draw(ctx)).shapes { find(&s.shape, target, &mut found); }
+            found
+        };
+        step(&mut a, vec![]);
+        (a.ed.sel_item, a.ed.extra_sel) = (Some(0), vec![1]);
+        step(&mut a, vec![]);
+        // la liste est a gauche de l'apercu
+        let pos = step(&mut a, vec![]).into_iter().min_by(|p, q| p.min.x.total_cmp(&q.min.x)).unwrap().center();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        step(&mut a, vec![egui::Event::PointerMoved(pos)]);
+        step(&mut a, vec![button(true)]);
+        step(&mut a, vec![button(false)]);
+        assert_eq!((a.ed.sel_item, a.ed.extra_sel.len()), (Some(2), 0), "{target}");
+        step(&mut a, vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        let names = |k: usize| a.model.designs.free[k].items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>();
+        assert_eq!([names(0), names(1)], left, "{target}");
+    }
+}
+
+/// « Enregistrer sous » ailleurs : les fichiers lies sont toujours trouves, y compris apres « Annuler » ; l'ancien projet est intact.
+#[test]
+fn saving_in_another_folder_keeps_linked_files() {
+    let root = std::env::temp_dir().join(format!("bdauthor_ailleurs_{}", std::process::id()));
+    let (one, two) = (root.join("un"), root.join("deux"));
+    for d in [&one, &two] { std::fs::create_dir_all(d).unwrap(); }
+    for f in ["un.mp4", "fond.png", "clic.wav"] { std::fs::write(one.join(f), "x").unwrap(); }
+    let mut a = two_pages();
+    a.model.designs.style.sound_select = "clic.wav".into();
+    a.reset_editor();
+    a.model.designs.style.sound_select.clear();
+    a.ed.history.observe(&a.model.designs, 0);
+    a.model.bg = "fond.png".into();
+    a.path = Some(one.join("p.json"));
+    assert!(a.save_to(one.join("p.json")));
+    assert_eq!(a.model.bg, "fond.png");
+    assert!(a.save_to(two.join("p.json")));
+    let back = ProjectModel::from_json(&std::fs::read_to_string(two.join("p.json")).unwrap()).unwrap();
+    assert_eq!((back.validate(&two).iter().filter(|m| m.contains(".mp4") || m.contains(".png")).count(), &back.bg), (0, &a.model.bg));
+    assert!(Path::new(&a.model.bg).is_file() && !a.dirty && a.media.durations.is_empty());
+    a.undo_action();
+    assert!(Path::new(&a.model.designs.style.sound_select).is_file());
+    assert_eq!(ProjectModel::from_json(&std::fs::read_to_string(one.join("p.json")).unwrap()).unwrap().bg, "fond.png");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Le meme chemin relatif dans un autre projet est un autre fichier : rien de ce qui a ete lu n'est repris.
+#[test]
+fn opening_a_project_forgets_what_was_read_for_the_previous_one() {
+    let f = std::env::temp_dir().join(format!("bdauthor_autre_{}.json", std::process::id()));
+    std::fs::write(&f, r#"{"videos":[{"file":"un.mp4"}]}"#).unwrap();
+    let mut a = app();
+    a.open_path(f.clone());
+    assert!(a.model.videos.len() == 1 && a.media.durations.is_empty() && a.media.video_sizes.is_empty());
+    std::fs::remove_file(&f).unwrap();
+}
+
+/// Une video remplacee par une autre du meme nom n'a plus la meme image sur la jaquette.
+#[test]
+fn a_replaced_video_has_a_new_cover_frame() {
+    let f = std::env::temp_dir().join(format!("bdauthor_remplacee_{}.mp4", std::process::id()));
+    std::fs::write(&f, "un").unwrap();
+    let first = cover_ui::frame_png_path("k", &f);
+    assert_eq!(cover_ui::frame_png_path("k", &f), first);
+    std::fs::write(&f, "deux !").unwrap();
+    assert_ne!(cover_ui::frame_png_path("k", &f), first);
+    std::fs::remove_file(&f).unwrap();
+}
+
+/// Export de la jaquette : refuse, avec le nom de l'image, si une image visible manque.
+#[test]
+fn a_cover_with_a_missing_image_is_not_exported() {
+    use bdauthor_core::cover::{Cover, CoverItem, CoverLayer};
+    let out = std::env::temp_dir().join(format!("bdauthor_jaquette_{}.pdf", std::process::id()));
+    let export = |c: &Cover| {
+        let (tx, rx) = channel();
+        cover_ui::spawn_export(c.clone(), cover_ui::ExportKind::Pdf, bdauthor_core::icc::ColorOut::Rgb, "Jaquette", std::env::temp_dir(), Default::default(), out.clone(), tx);
+        rx.recv().unwrap()
+    };
+    let mut c = Cover { dpi: 72, ..Cover::default() };
+    c.items.push(CoverItem::image("photo_absente.png", 10.0, 10.0, 50.0, 50.0));
+    assert!(export(&c).contains("photo_absente.png") && !out.exists());
+    c.layers = vec![CoverLayer { visible: false, ..CoverLayer::new("a") }];
+    export(&c);
+    assert!(out.is_file(), "element cache : exporte");
+    std::fs::remove_file(&out).unwrap();
+}

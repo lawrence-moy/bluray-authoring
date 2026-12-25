@@ -67,6 +67,13 @@ fn pdf_date() -> String {
     format!("D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
 }
 
+/// Chaine PDF : litterale (caracteres speciaux echappes) si le texte est en ASCII, sinon en UTF-16 et en hexadecimal.
+fn pdf_string(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !c.is_control()).collect();
+    if s.is_ascii() { return format!("({})", s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)")); }
+    format!("<FEFF{}>", s.encode_utf16().map(|u| format!("{u:04X}")).collect::<String>())
+}
+
 /// Texte PDF litteral sur : ASCII, sans parentheses ni barre oblique inverse.
 fn pdf_text(s: &str) -> String { s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control() && !matches!(c, '(' | ')' | '\\')).collect() }
 
@@ -114,7 +121,7 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
     let trim_box = (clampx(x + bl), clampy(y + bl), clampx(x + w - bl), clampy(y + h - bl));
     let bx = |b: (f64, f64, f64, f64)| format!("[{:.3} {:.3} {:.3} {:.3}]", b.0, b.1, b.2, b.3);
 
-    let title = pdf_text(p.title);
+    let title = pdf_string(p.title);
     let mut out: Vec<u8> = if pdfx { b"%PDF-1.3\n%\xE2\xE3\xCF\xD3\n".to_vec() } else { b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec() };
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
@@ -141,7 +148,7 @@ pub fn sheet_pdf(p: &SheetPage) -> Vec<u8> {
     let space = if cmyk.is_some() { "/DeviceCMYK" } else { "[/ICCBased 7 0 R]" };
     obj(&mut out, &stream(format!("/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {space} /BitsPerComponent 8 /Filter /FlateDecode", img.width, img.height), &z));
     let date = pdf_date();
-    let mut info = format!("<< /Title ({title}) /Producer (bdauthor) /Creator (bdauthor) /CreationDate ({date}) /ModDate ({date})");
+    let mut info = format!("<< /Title {title} /Producer (bdauthor) /Creator (bdauthor) /CreationDate ({date}) /ModDate ({date})");
     if pdfx { info.push_str(" /Trapped /False /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001)"); }
     info.push_str(" >>");
     obj(&mut out, info.as_bytes());

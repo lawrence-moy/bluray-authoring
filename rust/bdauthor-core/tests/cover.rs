@@ -109,7 +109,9 @@ fn pdf_structure() {
     let text = String::from_utf8_lossy(&pdf).into_owned();
     assert!(text.starts_with("%PDF-1.4"));
     assert!(text.contains("/MediaBox [0 0 779.528 436.535]"), "{}", &text[..300.min(text.len())]);
-    assert!(text.contains("/Title (Mon film)"));
+    assert!(text.contains(r"/Title (Mon \(film\))"));
+    let accents = String::from_utf8_lossy(&c.to_pdf(&sheet, "Été")).into_owned();
+    assert!(accents.contains("/Title <FEFF00C9007400E9>"));
     // table des references : chaque decalage pointe sur « n 0 obj » (calcule sur les octets : le flux d'image est binaire)
     let at = |hay: &[u8], pat: &[u8]| hay.windows(pat.len()).rposition(|w| w == pat).unwrap();
     let sx = at(&pdf, b"startxref\n") + 10;
@@ -497,6 +499,16 @@ fn info_table_videos_follow_swaps_and_removals() {
     assert_eq!(vids(&m), vec![1, 2]);
     m.remove_video(1);
     assert_eq!(vids(&m), vec![1]);
+    // la seule video montree est retiree : tableau vide, et non toutes les autres videos ; garde a l'enregistrement
+    let shown = |m: &ProjectModel| match &m.cover.items[0].kind { CoverKind::InfoTable { table } => table.shown_videos(m.videos.len()), _ => unreachable!() };
+    m.videos.push(bdauthor_core::model::VideoEntry::new("d.mkv"));
+    m.remove_video(1);
+    assert_eq!((m.videos.len(), shown(&m)), (2, vec![]));
+    let mut back = ProjectModel::from_json(&m.to_json()).unwrap();
+    assert_eq!(shown(&back), Vec::<usize>::new());
+    back.swap_videos(0, 1);
+    back.remove_video(0);
+    assert_eq!(shown(&back), Vec::<usize>::new());
 }
 
 #[test]

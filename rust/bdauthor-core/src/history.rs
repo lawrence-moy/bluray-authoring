@@ -55,6 +55,12 @@ impl<T: Clone + PartialEq> History<T> {
     /// La prochaine modification commence une nouvelle etape, meme si elle suit de pres la precedente.
     pub fn checkpoint(&mut self) { self.last_ms = None; }
 
+    /// Applique `f` a tous les etats gardes (chemins reecrits...) : annuler et refaire restent possibles.
+    pub fn for_each(&mut self, f: &dyn Fn(&mut T)) {
+        self.undo.iter_mut().chain(&mut self.redo).for_each(f);
+        f(&mut self.last);
+    }
+
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
 }

@@ -37,6 +37,7 @@ use bdauthor_core::ffmpeg::Tools;
 use bdauthor_core::model::{ProjectModel, VideoEntry};
 use bdauthor_core::iso::{finish_build, temp_build_dir, IsoKeep};
 use bdauthor_core::project::{build_project, BuildEnv};
+use bdauthor_core::relocate::Relocation;
 use bdauthor_render::FontRenderer;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -502,9 +503,18 @@ impl App {
     }
 
     fn new_project(&mut self) {
-        let worker = self.media.worker.take();
+        // le fil de lecture repart aussi : une reponse en route pour l'ancien projet ne doit pas arriver dans le nouveau
         *self = App::default();
-        self.media.worker = worker;
+    }
+
+    /// Oublie ce qui a ete lu dans les fichiers du projet (durees, vignettes, pistes...) : ces donnees sont rangees par chemin tel
+    /// qu'ecrit dans le projet, et le meme chemin relatif designe un autre fichier dans un autre dossier.
+    fn forget_media(&mut self) {
+        self.media = Default::default();
+        self.cover.frames = Default::default();
+        self.cover.edit_gen += 1;
+        self.ed.base_cache = None;
+        self.ed.edit_gen += 1;
     }
 
     fn reset_editor(&mut self) {
@@ -609,6 +619,7 @@ impl App {
                 self.path = Some(p);
                 self.dirty = false;
                 self.sel = if self.model.videos.is_empty() { None } else { Some(0) };
+                self.forget_media();
                 self.reset_editor();
                 self.notice = tr("Project opened.").into();
                 self.prefetch_strips(&[]);
@@ -633,8 +644,25 @@ impl App {
         } else {
             self.path.clone().unwrap()
         };
-        match write_atomic(&target, &self.model.to_json()) {
+        self.save_to(target)
+    }
+
+    /// Enregistre dans `target`, qui devient le fichier du projet. Dans un autre dossier, les chemins relatifs sont adaptes.
+    fn save_to(&mut self, target: PathBuf) -> bool {
+        let moved = Relocation::new(&self.base_dir(), target.parent().unwrap_or(Path::new(".")));
+        let mut model = self.model.clone();
+        if let Some(r) = &moved { r.project(&mut model); }
+        match write_atomic(&target, &model.to_json()) {
             Ok(()) => {
+                self.model = model;
+                if let Some(r) = &moved {
+                    // ce qui peut encore revenir dans le projet : etapes d'annulation et presse-papiers
+                    self.ed.history.for_each(&|d| r.designs(d));
+                    if let Some(h) = &mut self.cover.hist { h.for_each(&|s| r.sheets(s)); }
+                    self.ed.clipboard.iter_mut().for_each(|it| r.item(it));
+                    self.cover.clip.iter_mut().for_each(|it| r.cover_item(it));
+                    self.forget_media();
+                }
                 // la sauvegarde automatique n'a plus lieu d'etre : le projet est a jour
                 for q in [autosave_path(self.path.as_deref()), autosave_path(Some(target.as_path())), autosave_path(None)].into_iter().flatten() { let _ = std::fs::remove_file(q); }
                 self.autosave_ok = None;

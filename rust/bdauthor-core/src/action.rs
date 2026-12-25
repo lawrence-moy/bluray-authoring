@@ -95,6 +95,8 @@ pub fn button_action(it: &Item, at: &Place) -> Option<ButtonAction> {
             NavAction::Close => Some(ButtonAction::Close),
             NavAction::MainMenu => Some(ButtonAction::MainMenu),
         },
+        // image d'une video a choisir : rien a dessiner, donc pas de bouton (sauf avec ses propres images d'etats)
+        Kind::Image { frame: Some(f), .. } if f.video.is_none_or(|v| v >= at.videos) && !it.look.skin.has_normal() => None,
         _ => it.link().map(ButtonAction::Go),
     }
 }

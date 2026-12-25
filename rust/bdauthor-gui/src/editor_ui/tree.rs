@@ -36,7 +36,7 @@ impl App {
             if ui.button(tr("+ Page")).on_hover_text(tr("Adds a blank page at the end")).clicked() {
                 let f = bdauthor_core::editor::add_page_in(&mut self.model, menu);
                 self.ed.cur = Some(PageRef(f));
-                self.ed.sel_item = None;
+                self.ed.select(None);
                 self.bump();
             }
             if cur_k.is_some() && ui.button(tr("+ Layer")).on_hover_text(tr("New layer in the foreground of the displayed page; new items go into the active layer")).clicked() {
@@ -297,7 +297,7 @@ impl App {
         let show = |me: &mut Self, k: usize| {
             if me.ed.cur != Some(PageRef(k)) {
                 me.ed.cur = Some(PageRef(k));
-                me.ed.sel_item = None;
+                me.ed.select(None);
                 me.ed.drag = None;
                 me.ed.edit_gen += 1;
             }
@@ -306,13 +306,14 @@ impl App {
         if let Some((k, id)) = activate { show(self, k); self.ed.active_layer = id; }
         if let Some((k, i)) = pick {
             show(self, k);
-            self.ed.sel_item = Some(i);
+            self.ed.select(Some(i));
             if let Some(it) = all.get(k).and_then(|d| d.items.get(i)) { if it.layer != 0 { self.ed.active_layer = it.layer; } }
         }
         if let Some((k, i, dup)) = item_act {
             show(self, k);
             if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k) {
-                self.ed.sel_item = item_edit(dm, i, dup);
+                let next = item_edit(dm, i, dup);
+                self.ed.select(next);
                 self.bump();
             }
             return;
@@ -333,7 +334,7 @@ impl App {
             LayerOp::PageDelete(k) => {
                 if let Some(pi) = self.pages().into_iter().find(|p| p.r == PageRef(k)) { pi.remove_design(&mut self.model.designs); }
                 if let Some(ck) = cur_now {
-                    if ck == k { self.ed.sel_item = None; }
+                    if ck == k { self.ed.select(None); }
                     self.ed.cur = Some(PageRef(if ck > k || (ck == k && k > 0) { ck - 1 } else { ck }));
                 }
                 // etats replie / deplie : indices decales
@@ -360,14 +361,14 @@ impl App {
                     DragRow::Page(_) => false,
                 };
                 if !done { return; }
-                if !copy && cur_now == Some(p) { self.ed.sel_item = None; }
+                if !copy && cur_now == Some(p) { self.ed.select(None); }
                 self.ed.tree_pages.insert(to, true);
                 self.notice = trf!("{} to page “{}”.", if copy { tr("Copied") } else { tr("Moved") }, names.get(to).cloned().unwrap_or_default());
             }
             LayerOp::Remove(k, id, keep) => {
                 if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k) {
                     remove_layer(dm, id, keep);
-                    if cur_now == Some(k) { self.ed.sel_item = None; }
+                    if cur_now == Some(k) { self.ed.select(None); }
                 }
             }
             LayerOp::Hidden(k, id) => if let Some(l) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.hidden = !l.hidden; },
@@ -377,7 +378,7 @@ impl App {
                 if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(p) {
                     let k = move_item(dm, from, before, layer);
                     if cur_now == Some(p) {
-                        self.ed.sel_item = Some(k);
+                        self.ed.select(Some(k));
                         if layer != 0 { self.ed.active_layer = layer; }
                     }
                 }
@@ -388,7 +389,7 @@ impl App {
                     // l'element selectionne suit son calque : on le retrouve par son contenu
                     let selected = if cur_now == Some(p) { sel.and_then(|s| dm.items.get(s).cloned()) } else { None };
                     move_layer(dm, from, to);
-                    if cur_now == Some(p) { self.ed.sel_item = selected.and_then(|it| dm.items.iter().position(|x| *x == it)); }
+                    if cur_now == Some(p) { self.ed.select(selected.and_then(|it| dm.items.iter().position(|x| *x == it))); }
                 }
             }
         }

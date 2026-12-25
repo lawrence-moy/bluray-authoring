@@ -501,8 +501,11 @@ impl ProjectModel {
                 crate::cover::CoverKind::ChapterTable { table } => { if let Some(v) = table.video { table.video = Some(f(v)); } }
                 // tableau d'informations : ses videos suivent, une video retiree disparait de la liste
                 crate::cover::CoverKind::InfoTable { table } => {
-                    let vids: Vec<usize> = table.videos.iter().map(|&v| f(v)).collect();
-                    table.videos = vids.into_iter().filter(|&v| v != usize::MAX).collect();
+                    if table.videos.is_empty() { continue; }
+                    let none = crate::cover::NO_VIDEO;
+                    table.videos = table.videos.iter().filter(|&&v| v != none).map(|&v| f(v)).filter(|&v| v != none).collect();
+                    // plus aucune des videos choisies : le tableau ne passe pas a « toutes »
+                    if table.videos.is_empty() { table.videos.push(none); }
                 }
                 _ => {}
             }

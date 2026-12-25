@@ -338,9 +338,12 @@ pub fn move_line_end(orig: &Item, handle: Handle, dx: f32, dy: f32, grid: i32, l
 
 fn snap(v: f32, grid: i32) -> i32 { if grid > 1 { ((v / grid as f32).round() as i32) * grid } else { v.round() as i32 } }
 
+/// `v` entre `a` et `b` ; `a` l'emporte si l'intervalle est vide (`clamp` planterait).
+fn within(v: i32, a: i32, b: i32) -> i32 { v.min(b).max(a) }
+
 /// Nouveau rectangle (x, y, w, h) apres un glissement de (dx, dy) unites du plan depuis `orig`. Taille minimale `min`.
 /// Le deplacement garde l'element dans l'ecran ; `grid` > 1 aimante les bords sur une grille. Une poignee de cote ne change
-/// qu'une dimension.
+/// qu'une dimension. Un element trop pres du bord pour `min` garde cette taille et depasse de l'ecran.
 pub fn dragged_rect(orig: (i32, i32, i32, i32), handle: Handle, dx: f32, dy: f32, grid: i32, min: i32) -> (i32, i32, i32, i32) {
     let (ox, oy, ow, oh) = orig;
     if handle == Handle::Body {
@@ -350,10 +353,10 @@ pub fn dragged_rect(orig: (i32, i32, i32, i32), handle: Handle, dx: f32, dy: f32
     }
     let (ml, mr, mt, mb) = handle.edges();
     let (mut l, mut t, mut r, mut b) = (ox, oy, ox + ow, oy + oh);
-    if ml { l = snap(ox as f32 + dx, grid).clamp(0, r - min); }
-    if mr { r = snap((ox + ow) as f32 + dx, grid).clamp(l + min, PLANE.0); }
-    if mt { t = snap(oy as f32 + dy, grid).clamp(0, b - min); }
-    if mb { b = snap((oy + oh) as f32 + dy, grid).clamp(t + min, PLANE.1); }
+    if ml { let hi = r - min; l = within(snap(ox as f32 + dx, grid), 0.min(hi), hi); }
+    if mr { r = within(snap((ox + ow) as f32 + dx, grid), l + min, PLANE.0); }
+    if mt { let hi = b - min; t = within(snap(oy as f32 + dy, grid), 0.min(hi), hi); }
+    if mb { b = within(snap((oy + oh) as f32 + dy, grid), t + min, PLANE.1); }
     (l, t, r - l, b - t)
 }
 
@@ -371,7 +374,7 @@ pub fn dragged_rect_ratio(orig: (i32, i32, i32, i32), handle: Handle, dx: f32, d
     let max_h = if top { oy + oh } else { PLANE.1 - oy } as f32;
     let s_min = (min as f32 / ow as f32).max(min as f32 / oh as f32);
     let s_max = (max_w / ow as f32).min(max_h / oh as f32);
-    let s = (free.2 as f32 / ow as f32).max(free.3 as f32 / oh as f32).max(s_min).min(s_max);
+    let s = (free.2 as f32 / ow as f32).max(free.3 as f32 / oh as f32).max(s_min).min(s_max.max(s_min));
     let (w, h) = ((ow as f32 * s).round() as i32, (oh as f32 * s).round() as i32);
     let x = if left { ox + ow - w } else { ox };
     let y = if top { oy + oh - h } else { oy };

@@ -268,11 +268,13 @@ impl Default for CoverFrames {
     }
 }
 
-/// Fichier PNG temporaire de l'image `key` de la video `file`.
-fn frame_png_path(key: &str, file: &str) -> PathBuf {
+/// Fichier PNG temporaire de l'image `key` de la video `src` (chemin complet) ; un autre fichier mis a la place (taille ou date
+/// differente) a une autre image.
+pub(crate) fn frame_png_path(key: &str, src: &std::path::Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (key, file).hash(&mut h);
+    let stamp = std::fs::metadata(src).ok().map(|m| (m.len(), m.modified().ok()));
+    (key, src, stamp).hash(&mut h);
     std::env::temp_dir().join("bdauthor_images_jaquette").join(format!("{:016x}.png", h.finish()))
 }
 
@@ -367,7 +369,7 @@ fn label_format(ui: &mut egui::Ui, l: &mut DiscLabel) -> bool {
 /// Format d'export : PDF a la taille de la feuille, PDF A4 a decouper, ou image PNG (RVB) / TIFF (CMJN), rognee au format fini
 /// si demande.
 #[derive(Clone, Copy)]
-enum ExportKind {
+pub(crate) enum ExportKind {
     Pdf,
     A4,
     Png { trim: bool },
@@ -451,10 +453,12 @@ pub(crate) fn font_entry(ui: &mut egui::Ui, r: Option<&bdauthor_render::FontRend
     resp
 }
 
-fn spawn_export<D: SheetDoc + Send + 'static>(doc: D, kind: ExportKind, color: ColorOut, what: &'static str, base: PathBuf, vars: BTreeMap<String, String>, path: PathBuf, tx: std::sync::mpsc::Sender<String>) {
+pub(crate) fn spawn_export<D: SheetDoc + Send + 'static>(doc: D, kind: ExportKind, color: ColorOut, what: &'static str, base: PathBuf, vars: BTreeMap<String, String>, path: PathBuf, tx: std::sync::mpsc::Sender<String>) {
     std::thread::spawn(move || {
         let run = || -> Result<String, String> {
             let r = bdauthor_render::FontRenderer::new().map_err(|e| e.to_string())?;
+            let missing = r.missing_images(&doc, &base, &vars);
+            if !missing.is_empty() { return Err(trf!("image not found ({}). Choose it again, or hide or delete the item.", missing.join(", "))); }
             let img = r.render_sheet(&doc, doc.dpi(), &base, &vars).map_err(|e| e.to_string())?;
             let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| what.into());
             let trimmed = |img: bdauthor_core::palette::RgbaImage, trim: bool| if trim {
@@ -643,7 +647,7 @@ impl App {
             let tag = format!("{key}\u{1}{file}");
             if self.cover.frames.ready.contains_key(&key) || self.cover.frames.pending.contains(&tag) || self.cover.frames.failed.contains(&tag) { continue; }
             let Some(src) = self.cover_video_path(v) else { continue };
-            let dst = frame_png_path(&key, &file);
+            let dst = frame_png_path(&key, &src);
             if dst.is_file() { self.cover.frames.ready.insert(key, (file, dst)); redraw = true; continue; }
             self.cover.frames.pending.insert(tag);
             let (tx, ctx2) = (self.cover.frames.tx.clone(), ctx.clone());
@@ -659,10 +663,12 @@ impl App {
     /// Avant un export : extrait tout de suite les images qui manquent (l'export attend).
     fn cover_frames_now(&mut self) {
         for (key, v, fr) in self.model.cover_frames() {
-            if self.cover.frames.ready.contains_key(&key) { continue; }
-            let file = self.model.videos[v].file.clone();
-            let (Some(src), dst) = (self.cover_video_path(v), frame_png_path(&key, &file)) else { continue };
-            if dst.is_file() || extract_cover_frame(&src, &fr, &dst).is_ok() { self.cover.frames.ready.insert(key, (file, dst)); }
+            let Some(src) = self.cover_video_path(v) else { continue };
+            let (file, dst) = (self.model.videos[v].file.clone(), frame_png_path(&key, &src));
+            // la video a pu etre remplacee depuis l'apercu : l'image est alors refaite
+            if self.cover.frames.ready.get(&key).is_some_and(|(_, p)| *p == dst) { continue; }
+            if dst.is_file() || extract_cover_frame(&src, &fr, &dst).is_ok() { self.cover.frames.ready.insert(key, (file, dst)); } else { self.cover.frames.ready.remove(&key); }
+            self.cover.edit_gen += 1;
         }
     }
 

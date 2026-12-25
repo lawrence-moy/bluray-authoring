@@ -92,3 +92,17 @@ fn marquee_adds_touched_usable_items() {
     let v = [rect(0, 0, 100, 100), rect(200, 0, 100, 100), rect(400, 0, 100, 100), rect(50, 50, 20, 20)];
     assert_eq!(marquee(&v, &|i| i != 3, (250.0, 80.0), (10.0, 10.0), vec![2, 1]), [2, 1, 0]);
 }
+
+/// Element pose a moins de la taille minimale d'un bord (champs X et Y de l'inspecteur) : ses poignees ne plantent pas.
+#[test]
+fn handles_of_an_item_next_to_the_screen_edge() {
+    use bdauthor_core::editor::{dragged_rect, dragged_rect_ratio};
+    assert_eq!(dragged_rect((1910, 100, 100, 100), Handle::Right, 5.0, 0.0, 0, 16), (1910, 100, 16, 100));
+    assert_eq!(dragged_rect((100, 1070, 100, 100), Handle::Bottom, 0.0, 5.0, 0, 16), (100, 1070, 100, 16));
+    let all = [Handle::Left, Handle::Right, Handle::Top, Handle::Bottom, Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
+    for x in [-50, 0, 5, 1910, 1920] { for y in [-50, 0, 5, 1070, 1080] { for w in [8, 100] { for h in all { for d in [-3000.0, 0.0, 3000.0] {
+        for r in [dragged_rect((x, y, w, w), h, d, d, 0, 16), dragged_rect_ratio((x, y, w, w), h, d, d, 0, 16)] {
+            assert!(r.2 > 0 && r.3 > 0, "{x} {y} {w} {h:?} {d} : {r:?}");
+        }
+    } } } } }
+}

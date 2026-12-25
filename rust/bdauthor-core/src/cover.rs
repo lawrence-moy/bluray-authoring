@@ -200,10 +200,14 @@ pub fn info_label_key(field: InfoField) -> String { format!("@info:label:{}", fi
 /// Cle de `vars` du nombre de videos du projet.
 pub const INFO_COUNT_KEY: &str = "@info:count";
 
+/// Rang qui ne designe aucune video : seul dans `InfoTable::videos`, le tableau n'en montre plus aucune (vide voudrait dire
+/// « toutes »). Ecrit 0 dans le fichier de projet.
+pub const NO_VIDEO: usize = usize::MAX;
+
 /// Tableau d'informations : une ligne par video et une colonne par information (ou l'inverse avec `transpose`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InfoTable {
-    /// videos montrees (rangs) ; vide : toutes
+    /// videos montrees (rangs) ; vide : toutes ; `NO_VIDEO` : aucune
     pub videos: Vec<usize>,
     /// informations montrees, dans l'ordre des colonnes
     pub fields: Vec<InfoField>,
@@ -1279,7 +1283,7 @@ fn item_to_value(it: &CoverItem) -> Value {
         }
         CoverKind::InfoTable { table: t } => {
             e.push(("type".into(), Value::Str("tableau_infos".into())));
-            if !t.videos.is_empty() { e.push(("videos".into(), Value::Arr(t.videos.iter().map(|v| n(*v as f64 + 1.0)).collect()))); }
+            if !t.videos.is_empty() { e.push(("videos".into(), Value::Arr(t.videos.iter().map(|v| n(if *v == NO_VIDEO { 0.0 } else { *v as f64 + 1.0 })).collect()))); }
             e.push(("fields".into(), Value::Arr(t.fields.iter().map(|f| Value::Str(f.name().into())).collect())));
             e.push(("header".into(), Value::Bool(t.header)));
             if t.transpose { e.push(("transpose".into(), Value::Bool(true))); }
@@ -1397,7 +1401,7 @@ fn item_from_value(e: &Value, k: usize, what: &str) -> Result<CoverItem, String>
             let g = |k: &str, dv: f64| e.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(dv);
             let b = |k: &str, dv: bool| e.get(k).and_then(Value::as_bool).unwrap_or(dv);
             InfoTable {
-                videos: match e.get("videos") { Some(Value::Arr(a)) => a.iter().filter_map(Value::as_f64).filter(|v| *v >= 1.0).map(|v| v as usize - 1).collect(), _ => vec![] },
+                videos: match e.get("videos") { Some(Value::Arr(a)) => a.iter().filter_map(Value::as_f64).filter(|v| *v >= 0.0).map(|v| (v as usize).checked_sub(1).unwrap_or(NO_VIDEO)).collect(), _ => vec![] },
                 fields: match e.get("fields") { Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).filter_map(InfoField::from_name).collect(), _ => d.fields.clone() },
                 header: b("header", d.header),
                 transpose: b("transpose", false),

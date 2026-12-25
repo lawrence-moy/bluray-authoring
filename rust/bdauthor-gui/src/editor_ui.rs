@@ -396,6 +396,15 @@ pub(crate) struct EditorUi {
     pub(crate) base_cache: Option<(PathBuf, RgbaImage)>,
 }
 
+impl EditorUi {
+    /// L'element `i` seul (ou aucun) est selectionne : la selection multiple precedente est oubliee (ses rangs ne valent que pour la
+    /// page et l'ordre d'alors).
+    pub(crate) fn select(&mut self, i: Option<usize>) {
+        self.sel_item = i;
+        self.extra_sel.clear();
+    }
+}
+
 impl Default for EditorUi {
     fn default() -> Self {
         EditorUi {
@@ -904,7 +913,7 @@ impl App {
             Ok(true) => {
                 self.ed.history.reset(&self.model.designs);
                 self.ed.cur = None;
-                self.ed.sel_item = None;
+                self.ed.select(None);
                 self.dirty = true;
                 self.ed.edit_gen += 1;
                 self.notice = trf!("Starter pages created: {} page(s), all editable.", self.model.designs.free.len());

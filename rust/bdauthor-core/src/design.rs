@@ -698,6 +698,9 @@ impl PageDesign {
                     }
                 }
             }
+            if let Kind::Text { text, link: Some(_), .. } = &it.kind {
+                if text.trim().is_empty() && !it.look.skin.has_normal() { p.push(warn(trf!("Item {}: clickable text without any text, an invisible button.", k + 1))); }
+            }
             if let Kind::Nav { action: NavAction::Goto, target: None, .. } = it.kind {
                 p.push(err(trf!("Item {}: choose the button's target page.", k + 1)));
             }
