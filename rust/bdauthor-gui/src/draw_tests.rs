@@ -349,3 +349,10 @@ fn the_simulator_launches_a_page_by_itself() {
     // element qui n'est pas un bouton, ou disparu : ignore, comme sur le disque
     for item in [2, 7] { assert_eq!(shown_for(4, item).0, Some(PageRef(0))); }
 }
+
+/// L'image de l'icone, incluse dans le programme, se decode : sinon l'application ne s'ouvrirait pas.
+#[test]
+fn the_window_icon_is_readable() {
+    let i = window_icon();
+    assert_eq!((i.width, i.height, i.rgba.len()), (256, 256, 256 * 256 * 4));
+}

@@ -908,9 +908,14 @@ fn file_row(ui: &mut egui::Ui, label: &str, path: &mut String, hint: &str, filte
     changed
 }
 
+/// Icone de la fenetre ; celle du programme (explorateur, raccourcis) est ajoutee par `build.rs`.
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icone.png")).expect("icone.png")
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1150.0, 760.0]).with_title(tr("bdauthor — Blu-ray discs")),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1150.0, 760.0]).with_title(tr("bdauthor — Blu-ray discs")).with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native("bdauthor", options, Box::new(|_cc| Ok(Box::new(App::default()))))
