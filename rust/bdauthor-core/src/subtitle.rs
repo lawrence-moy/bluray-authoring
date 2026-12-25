@@ -1018,6 +1018,25 @@ pub fn next_language_id(langs: &[Language]) -> u32 {
     langs.iter().map(|l| l.id).max().unwrap_or(0) + 1
 }
 
+/// Code ISO 639-2 « terminologique » (fra, deu...) d'une langue : les MKV portent souvent l'autre code de la norme (fre, ger...).
+pub fn standard_code(code: &str) -> &str {
+    const PAIRS: [(&str, &str); 20] = [
+        ("fre", "fra"), ("ger", "deu"), ("dut", "nld"), ("chi", "zho"), ("cze", "ces"), ("gre", "ell"), ("rum", "ron"), ("slo", "slk"), ("per", "fas"), ("ice", "isl"),
+        ("alb", "sqi"), ("arm", "hye"), ("baq", "eus"), ("bur", "mya"), ("geo", "kat"), ("mac", "mkd"), ("mao", "mri"), ("may", "msa"), ("tib", "bod"), ("wel", "cym"),
+    ];
+    PAIRS.iter().find(|p| p.0 == code).map_or(code, |p| p.1)
+}
+
+/// Langue du projet portant ce code, sous l'une ou l'autre de ses formes (creee avec son nom usuel si elle n'existe pas) ; rend
+/// son identifiant et son code dans le projet.
+pub fn language_for_code(langs: &mut Vec<Language>, code: &str) -> (u32, String) {
+    let code = standard_code(code);
+    if let Some(l) = langs.iter().find(|l| standard_code(&l.code) == code) { return (l.id, l.code.clone()); }
+    let id = next_language_id(langs);
+    langs.push(Language { id, name: default_language_name(code), code: code.to_string() });
+    (id, code.to_string())
+}
+
 /// Nom usuel d'une langue d'apres son code ISO 639-2 (code lui-meme sinon).
 pub fn default_language_name(code: &str) -> String {
     match code {

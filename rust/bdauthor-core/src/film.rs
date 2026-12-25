@@ -5,6 +5,7 @@ use crate::mux::{PesSpec, PmtStream};
 use crate::reader::*;
 use crate::spool::{Blob, Cursor, Memory, Place, Span, Spool, Store};
 use crate::tsclip::{nal_units, parse_psi};
+use crate::trf;
 use crate::vmux::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -287,6 +288,34 @@ fn load<D: Blob, S: Store<D>>(src: Source, store: &mut S) -> Result<Encoded<D>> 
     Ok(Encoded { video, audio, extra_audio: tracks, lpcm, codecs, sps: sps.ok_or_else(|| ParseError("aucun SPS".into()))? })
 }
 
+/// Avance du son sur l'image laissee telle quelle (90 kHz) : amorce de codec, une image.
+const MAX_LEAD: u64 = 9000;
+
+/// Retire le son qui precede la premiere image (piste avancee par un decalage negatif, ou source dont le son commence avant
+/// l'image) : sinon le clip commencerait sans image, et ses chapitres, comptes depuis le debut du clip, seraient faux.
+fn trim_early_audio<D>(enc: &mut Encoded<D>) -> Result<()> {
+    let Some(image) = enc.video.iter().map(|v| v.pts).min() else { return Ok(()) };
+    let mut cut = false;
+    for (k, t) in std::iter::once(&mut enc.audio).chain(&mut enc.extra_audio).enumerate() {
+        if t.first().map_or(true, |a| a.pts + MAX_LEAD >= image) { continue; }
+        // la trame qui couvre la premiere image est gardee
+        let n = t.partition_point(|a| a.pts <= image).saturating_sub(1);
+        if n + 1 == t.len() { return Err(Error::Format(trf!("audio track {}: with this offset, nothing is left of the track", k + 1))); }
+        t.drain(..n);
+        cut = true;
+    }
+    if cut {
+        let first = std::iter::once(&enc.audio).chain(&enc.extra_audio).flatten().map(|a| a.pts).chain([image]).min().unwrap_or(image);
+        let back = first.saturating_sub(START_PTS as u64);
+        for v in &mut enc.video {
+            v.pts -= back;
+            if let Some(d) = &mut v.dts { *d = d.saturating_sub(back); }
+        }
+        for a in std::iter::once(&mut enc.audio).chain(&mut enc.extra_audio).flatten() { a.pts -= back; }
+    }
+    Ok(())
+}
+
 /// Entrelace une piste TrueHD lue dans le TS de ffmpeg (`thd` : une unite d'acces par trame, sans coeur) avec son coeur AC-3
 /// encode a part (`core`) : les unites sont jointes a la trame AC-3 qui les porte (la derniere qui commence avant elles), en paquets de
 /// `truehd::MAX_PES_BYTES` octets au plus.
@@ -545,6 +574,7 @@ pub fn make_film_file(
     let (ff_tracks, thd) = with_truehd_cores(tools, src, tracks);
     let target = ffmpeg::encode_to_ts_tracks(tools, src, &ts_path, &info, opts, &ff_tracks, progress, cancel)?;
     let (mut enc, mut store) = open_ts(&ts_path)?;
+    trim_early_audio(&mut enc)?;
     attach_cores(&mut store, &mut enc, &thd)?;
     // encodeur materiel : son flux est verifie (un pilote peut ignorer un reglage sans le dire)
     let hw = opts.uses_hw(target.scan);

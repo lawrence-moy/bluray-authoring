@@ -130,10 +130,13 @@ impl App {
                 // echanges successifs : les vignettes et liens des pages suivent leur video
                 if to > i { for k in i..to { self.model.swap_videos(k, k + 1); } } else { for k in (to..i).rev() { self.model.swap_videos(k, k + 1); } }
                 // la selection suit la video deplacee (ou celle decalee par le deplacement)
-                self.sel = self.sel.map(|s| if s == i { to } else if i < s && s <= to { s - 1 } else if to <= s && s < i { s + 1 } else { s });
+                let rank = |s: usize| if s == i { to } else if i < s && s <= to { s - 1 } else if to <= s && s < i { s + 1 } else { s };
+                self.sel = self.sel.map(rank);
+                self.win.follow_videos(|s| Some(rank(s)));
             }
             None => {
                 self.model.remove_video(i);
+                self.win.follow_videos(|s| if s == i { None } else { Some(if s > i { s - 1 } else { s }) });
                 self.sel = if self.model.videos.is_empty() { None } else { Some(i.min(self.model.videos.len() - 1)) };
             }
         }
@@ -175,11 +178,11 @@ impl App {
                         let mut want_listen = None;
                         changed |= audio_ui::panel(ui, v, &mut self.model.languages, &mut self.media.audio_probes, &sub_base, &mut want_listen);
                         if let (Some(k), Some(vi)) = (want_listen, self.sel) {
-                            let abs_of = |f: &str| if Path::new(f).is_absolute() { PathBuf::from(f) } else { sub_base.join(f) };
                             if let Some(t) = v.audio.get(k) {
-                                let (file, stream, what) = match &t.source {
-                                    bdauthor_core::audio::AudioSource::File(f) => (abs_of(f), None, Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone())),
-                                    bdauthor_core::audio::AudioSource::Embedded(n) => (abs_of(&v.file), Some(*n), trf!("embedded track no. {}", n + 1)),
+                                let (file, stream) = audio_ui::source_of(&v.file, t, &sub_base);
+                                let what = match &t.source {
+                                    bdauthor_core::audio::AudioSource::File(f) => Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone()),
+                                    bdauthor_core::audio::AudioSource::Embedded(n) => trf!("embedded track no. {}", n + 1),
                                 };
                                 // reglage du niveau : normalisation (de la piste ou du projet) ou gain manuel, sauf piste recopiee
                                 let mut cfg = t.clone();
@@ -188,7 +191,7 @@ impl App {
                                     let d = if cfg.normalize == Some(true) { tr("normalization").to_string() } else { format!("{:+.1} dB", cfg.gain_db) };
                                     (cfg.clone(), d)
                                 });
-                                self.win.audio_preview = Some(audio_ui::AudioPreview::new(vi, k, format!("{} — {}", k + 1, what), &file, stream, level));
+                                self.win.audio_preview = Some(audio_ui::AudioPreview::new(vi, k, format!("{} — {}", k + 1, what), &file, Some(stream), level));
                             }
                         }
                         ui.separator();

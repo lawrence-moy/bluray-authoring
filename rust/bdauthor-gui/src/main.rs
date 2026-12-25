@@ -565,6 +565,7 @@ impl App {
                 self.model = m;
                 self.dirty = true;
                 self.sel = if self.model.videos.is_empty() { None } else { Some(0) };
+                self.win.close_tools();
                 self.reset_editor();
                 self.notice = tr("Auto-save restored: save the project to keep it.").into();
             }
@@ -620,6 +621,7 @@ impl App {
                 self.dirty = false;
                 self.sel = if self.model.videos.is_empty() { None } else { Some(0) };
                 self.forget_media();
+                self.win.close_tools();
                 self.reset_editor();
                 self.notice = tr("Project opened.").into();
                 self.prefetch_strips(&[]);
@@ -662,6 +664,7 @@ impl App {
                     self.ed.clipboard.iter_mut().for_each(|it| r.item(it));
                     self.cover.clip.iter_mut().for_each(|it| r.cover_item(it));
                     self.forget_media();
+                    self.win.rename_videos(&self.model);
                 }
                 // la sauvegarde automatique n'a plus lieu d'etre : le projet est a jour
                 for q in [autosave_path(self.path.as_deref()), autosave_path(Some(target.as_path())), autosave_path(None)].into_iter().flatten() { let _ = std::fs::remove_file(q); }

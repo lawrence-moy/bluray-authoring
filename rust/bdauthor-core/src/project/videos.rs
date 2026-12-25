@@ -395,7 +395,8 @@ fn audio_signature(tracks: &[crate::audio::AudioTrackCfg], langs: &[[u8; 3]]) ->
                 s.push_str(&format!("f{}:{}:{}", f, md.map_or(0, |m| m.len()), mtime));
             }
         }
-        s.push_str(&format!("@{};", t.offset_ms));
+        // piste avancee : le son qui precede l'image est retire (les encodages d'avant commencaient sans image)
+        s.push_str(&format!("@{}{};", t.offset_ms, if t.offset_ms < 0 { "c" } else { "" }));
         // l'AC-3 garde la signature d'avant (les caches existants restent valables)
         if t.format != crate::audio::AudioFormat::Ac3 { s.push_str(&format!("#{}", t.format.name())); }
         if t.bitrate != 0 { s.push_str(&format!("~{}", t.bitrate)); }

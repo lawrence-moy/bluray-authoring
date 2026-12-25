@@ -106,3 +106,17 @@ fn setting_then_exit_page() {
     m.designs.page_removed(2);
     assert_eq!(links(&m)[..2], [Some(Target::Stay(None)), Some(Target::Audio(4, Some(1)))]);
 }
+
+/// Les deux codes d'une meme langue (fre / fra) designent la meme entree de la liste.
+#[test]
+fn both_codes_of_a_language_are_the_same_language() {
+    use bdauthor_core::subtitle::language_for_code;
+    let mut l = Vec::new();
+    assert_eq!(language_for_code(&mut l, "fre"), (1, "fra".to_string()));
+    assert_eq!(language_for_code(&mut l, "fra"), (1, "fra".to_string()));
+    assert_eq!(language_for_code(&mut l, "ger"), (2, "deu".to_string()));
+    // un projet qui a deja « fre » garde son code
+    l[0].code = "fre".into();
+    assert_eq!(language_for_code(&mut l, "fra"), (1, "fre".to_string()));
+    assert_eq!(l.len(), 2);
+}

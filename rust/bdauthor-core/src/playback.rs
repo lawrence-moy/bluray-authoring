@@ -21,6 +21,8 @@ struct Inner {
     played: AtomicU64,
     /// delai entre le remplissage et l'ecoute (microsecondes), selon la sortie audio
     latency_us: AtomicU64,
+    /// la sortie a demande du son (meme si le decodage n'en a pas encore donne)
+    asked: AtomicBool,
     eof: AtomicBool,
     stop: AtomicBool,
 }
@@ -32,6 +34,7 @@ pub struct PcmSource(Arc<Inner>);
 impl PcmSource {
     /// Remplit `out` (echantillons entrelaces) avec la suite du son ; ce qui manque (flux en retard, fin) est du silence.
     pub fn fill(&self, out: &mut [f32]) {
+        self.0.asked.store(true, Ordering::Relaxed);
         let ch = self.0.channels.max(1);
         let n = {
             let mut b = self.0.buf.lock().unwrap();
@@ -70,7 +73,8 @@ impl PcmFeed {
         let mut c = Command::new(&tools.ffmpeg);
         c.args(["-v", "error", "-nostdin", "-ss", &format!("{:.4}", t.max(0.0)), "-i"]).arg(src);
         if let Some(n) = track { c.args(["-map", &format!("0:a:{n}")]); }
-        if let Some(f) = filter { c.args(["-af", f]); }
+        let align = crate::ffmpeg::ALIGN_AUDIO;
+        c.args(["-af", &filter.map_or(align.to_string(), |f| format!("{align},{f}"))]);
         c.args(["-vn", "-sn", "-dn", "-ac", &channels.max(1).to_string(), "-ar", &rate.max(8000).to_string(), "-f", "f32le", "pipe:1"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         no_window(&mut c);
@@ -82,6 +86,7 @@ impl PcmFeed {
             rate: rate.max(8000),
             played: AtomicU64::new(0),
             latency_us: AtomicU64::new(0),
+            asked: AtomicBool::new(false),
             eof: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
@@ -122,6 +127,9 @@ impl PcmFeed {
 
     /// Le son a commence a sortir.
     pub fn started(&self) -> bool { self.src.0.played.load(Ordering::Relaxed) > 0 }
+
+    /// La sortie audio demande du son : elle marche, meme si le decodage tarde (gros fichier, disque lent).
+    pub fn output_works(&self) -> bool { self.src.0.asked.load(Ordering::Relaxed) }
 
     /// Tout le son a ete joue (fin de la piste, ou piste absente / illisible).
     pub fn finished(&self) -> bool { self.src.0.eof.load(Ordering::Relaxed) && self.src.0.buf.lock().unwrap().is_empty() }

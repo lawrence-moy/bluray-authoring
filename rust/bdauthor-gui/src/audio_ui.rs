@@ -1,11 +1,10 @@
 //! Panneau « Pistes audio » d'une video : pistes de la video ou fichiers audio separes, chacune avec sa langue du projet.
 use crate::i18n::{tr, trf};
-use crate::subs_ui::language_for_code;
 use bdauthor_core::audio::{AudioFormat, AudioSource, AC3_RATES, AC3_SURROUND_KBPS, AudioTrackCfg, LpcmChannels, LPCM_RATES, MAX_AUDIO_TRACKS};
 use crate::player::AudioOut;
 use bdauthor_core::ffmpeg::{audio_peaks_range, audio_peaks_with, list_audio_streams, probe_duration, AudioStreamInfo, Tools};
 use bdauthor_core::model::VideoEntry;
-use bdauthor_core::subtitle::Language;
+use bdauthor_core::subtitle::{language_for_code, Language};
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,14 @@ fn clean(p: &Path) -> String {
 fn abs(base: &Path, f: &str) -> PathBuf {
     let q = Path::new(f);
     if q.is_absolute() { q.to_path_buf() } else { base.join(q) }
+}
+
+/// Fichier et numero de la piste source d'une piste du disque : pour un fichier audio, sa premiere piste, comme a l'encodage.
+pub(crate) fn source_of(video: &str, t: &AudioTrackCfg, base: &Path) -> (PathBuf, u32) {
+    match &t.source {
+        AudioSource::Embedded(n) => (abs(base, video), *n),
+        AudioSource::File(f) => (abs(base, f), 0),
+    }
 }
 
 /// Format detecte d'une piste source, en clair : « Dolby Digital · 5.1 · 48 kHz ».
@@ -71,7 +78,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Audio tracks")).strong().size(17.0));
-        crate::help(ui, tr("Each video has its own audio languages, in the order of this list (drag ☰ to change it: track 1 is at the top). A menu button “audio language” remembers the chosen language: each video then starts on its track in that language, or on its own track if it has none (“Play all” follows the tracks of the first video). Tracks are converted to stereo AC-3. The offset corrects an advance or a delay."));
+        crate::help(ui, tr("Each video has its own audio languages, in the order of this list (drag ☰ to change it: track 1 is at the top). A menu button “audio language” remembers the chosen language: each video then starts on its track in that language, or on its own track if it has none (“Play all” follows the tracks of the first video). Tracks are converted to stereo Dolby Digital, unless another format is chosen in their settings (✏). The offset corrects an advance or a delay."));
     });
     if v.audio.is_empty() {
         ui.label(egui::RichText::new(tr("No track chosen: the video's first audio track is used, in the default audio language (Edit > Project…).")).weak());
@@ -81,10 +88,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
     for (k, t) in v.audio.iter_mut().enumerate() {
         // frequence et canaux de la piste source (piste integree a la video, si la video a deja ete examinee)
         // format detecte de la piste source (ffprobe, une seule fois par fichier ; cle a part de celle de la liste des pistes de la video)
-        let (probe_path, probe_index) = match &t.source {
-            AudioSource::Embedded(n) => (abs(base, &v.file), *n),
-            AudioSource::File(f) => (abs(base, f), 0),
-        };
+        let (probe_path, probe_index) = source_of(&v.file, t, base);
         let probe_key = format!("\u{0}{}", probe_path.display());
         if !probes.contains_key(&probe_key) && probe_path.is_file() {
             let r = match Tools::locate() {
@@ -307,7 +311,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
                 if let Some(p) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "mp3", "ac3", "eac3", "dts", "aac", "m4a", "ogg", "opus", "mka"]).pick_file() {
                     let mut t = AudioTrackCfg::from_file(&clean(&p), "fra");
                     // premiere langue du projet : le francais par defaut ; ensuite, a choisir
-                    if langs.is_empty() { t.lang_id = language_for_code(langs, "fra"); }
+                    if langs.is_empty() { (t.lang_id, t.lang) = language_for_code(langs, "fra"); }
                     v.audio.push(t);
                     changed = true;
                 }
@@ -337,7 +341,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
                         let lang = if s.lang.len() == 3 { s.lang.as_str() } else { "und" };
                         let mut t = AudioTrackCfg::embedded(s.index, lang);
                         // la langue annoncee par la piste est ajoutee a la liste du projet si elle n'y est pas
-                        t.lang_id = language_for_code(langs, lang);
+                        (t.lang_id, t.lang) = language_for_code(langs, lang);
                         v.audio.push(t);
                         changed = true;
                     }
@@ -711,7 +715,7 @@ impl AudioPreview {
         if self.play.as_ref().is_some_and(|p| p.out.finished()) {
             self.play = None;
             self.pos = 0.0;
-        } else if self.play.as_ref().is_some_and(|p| !p.paused && !p.out.started() && p.t0.elapsed().as_millis() > 1500) {
+        } else if self.play.as_ref().is_some_and(|p| !p.paused && !p.out.output_works() && p.t0.elapsed().as_millis() > 1500) {
             self.play = None;
             self.error = Some(tr("the audio output does not respond").to_string());
         }

@@ -1,4 +1,4 @@
-//! Editeur de chapitres d'une video : image a l'instant choisi (image par image), lecture sans le son, frise avec les vignettes
+//! Editeur de chapitres d'une video : image a l'instant choisi (image par image), lecture, frise avec les vignettes
 //! de la video et les reperes de chapitre, choix des images de vignette. Les modifications restent dans la fenetre jusqu'a
 //! « Valider ».
 use crate::i18n::{tr, trf};
@@ -25,7 +25,7 @@ const MARK: egui::Color32 = egui::Color32::from_rgb(230, 195, 74);
 pub struct ChapterEditor {
     pub video: usize,
     /// chemin de la video tel qu'enregistre dans le projet (pour verifier a la validation qu'il s'agit toujours d'elle)
-    vfile: String,
+    pub(crate) vfile: String,
     file: PathBuf,
     title: String,
     // brouillon (applique par « Valider »)
@@ -36,6 +36,10 @@ pub struct ChapterEditor {
     /// vignettes de pages liees a un chapitre : (nombre, image choisie) ; modifiees ici, appliquees a la validation
     slots: HashMap<u32, (usize, Option<f64>)>,
     slots_changed: bool,
+    /// chapitres, vignette et image cle exacte a l'ouverture (pour savoir si quelque chose a change)
+    initial: (Vec<ChapterEntry>, Option<f64>, bool),
+    /// fermeture demandee avec des modifications : la question est posee
+    ask_close: bool,
     // video
     info_rx: Option<Receiver<Result<VideoMeta, String>>>,
     info: Option<VideoMeta>,
@@ -91,11 +95,16 @@ impl ChapterEditor {
         let mut chapters = v.chapters.clone();
         chapters.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
         Some(ChapterEditor {
-            video, vfile: v.file.clone(), file, title, next_id: v.next_chapter_id(), chapters, thumb_s: v.thumb_s, exact: v.exact_chapters, slots, slots_changed: false,
+            video, vfile: v.file.clone(), file, title, next_id: v.next_chapter_id(), initial: (chapters.clone(), v.thumb_s, v.exact_chapters), ask_close: false, chapters, thumb_s: v.thumb_s, exact: v.exact_chapters, slots, slots_changed: false,
             info_rx: Some(rx), info: None, error: None, frame: 0, sel: None,
             loader: None, tex: None, tex_frame: -1,
             tl: Timeline::new(STRIP_N, "frise"), keys_rx: None, keys: None, drag_ch: None, playing: None,
         })
+    }
+
+    /// Quelque chose serait perdu en fermant sans valider.
+    fn modified(&self) -> bool {
+        self.slots_changed || self.initial.0 != self.chapters || self.initial.1 != self.thumb_s || self.initial.2 != self.exact
     }
 
     fn fps(&self) -> f64 { self.info.as_ref().map_or(25.0, |i| i.fps) }
@@ -240,6 +249,8 @@ pub fn window(ctx: &egui::Context, ed: &mut ChapterEditor, model: &mut ProjectMo
     crate::os_window_panels(ctx, "editeur_chapitres", &title, [1400.0, 880.0], &mut open, Some(210.0), &mut |ui, bottom| {
         if bottom { timeline(ui, ed); } else { main_area(ui, ed, &mut action); }
     });
+    // croix de la fenetre : question avant de perdre des modifications
+    if !open && action.is_none() && ed.modified() { (open, ed.ask_close) = (true, true); }
     let mut changed = false;
     if action == Some(true) {
         if let Some(v) = model.videos.get_mut(ed.video).filter(|v| v.file == ed.vfile) {
@@ -267,7 +278,22 @@ pub fn window(ctx: &egui::Context, ed: &mut ChapterEditor, model: &mut ProjectMo
 
 fn small_btn(ui: &mut egui::Ui, text: &str) -> bool { ui.add(egui::Button::new(text).min_size(egui::vec2(46.0, 28.0))).clicked() }
 
+/// Question posee quand on ferme la fenetre sans avoir valide ses modifications.
+fn close_question(ctx: &egui::Context, ed: &mut ChapterEditor, action: &mut Option<bool>) {
+    egui::Window::new(tr("Keep the chapter changes?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        ui.label(tr("The changes made in this window have not been confirmed."));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button(tr("Confirm")).clicked() { *action = Some(true); }
+            if ui.button(tr("Close without keeping")).clicked() { *action = Some(false); }
+            if ui.button(tr("Cancel")).clicked() { ed.ask_close = false; }
+        });
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { ed.ask_close = false; }
+}
+
 fn main_area(ui: &mut egui::Ui, ed: &mut ChapterEditor, action: &mut Option<bool>) {
+    if ed.ask_close { close_question(ui.ctx(), ed, action); }
     if let Some(e) = &ed.error {
         ui.colored_label(egui::Color32::from_rgb(230, 100, 90), trf!("Cannot read the video: {}", e));
         if ui.button(tr("Close")).clicked() { *action = Some(false); }
@@ -277,7 +303,7 @@ fn main_area(ui: &mut egui::Ui, ed: &mut ChapterEditor, action: &mut Option<bool
         ui.horizontal(|ui| { ui.spinner(); ui.label(tr("Reading the video…")); });
         return;
     }
-    ed.keys_input(ui);
+    if !ed.ask_close { ed.keys_input(ui); }
     let size = ed.info.as_ref().map_or((VIEW_W, 540), |i| i.size);
     let panel_w = 390.0;
     let avail = ui.available_size();
@@ -337,7 +363,7 @@ fn main_area(ui: &mut egui::Ui, ed: &mut ChapterEditor, action: &mut Option<bool
                     if ui.add(egui::Button::new(egui::RichText::new(tr("+ Chapter here (C)")).color(egui::Color32::from_rgb(240, 215, 122))).fill(egui::Color32::from_rgb(74, 63, 28)).min_size(egui::vec2(0.0, 28.0))).clicked() { ed.add_here(); }
                 });
             });
-            ui.label(egui::RichText::new(tr("← →: one frame · Shift: 1 s · Ctrl: 10 s · Space: play / pause · C: chapter here · playback without sound")).small().weak());
+            ui.label(egui::RichText::new(tr("← →: one frame · Shift: 1 s · Ctrl: 10 s · Space: play / pause · C: chapter here")).small().weak());
         });
         ui.add_space(12.0);
         ui.vertical(|ui| {
@@ -466,7 +492,10 @@ fn timeline(ui: &mut egui::Ui, ed: &mut ChapterEditor) {
     // souris : glisser un repere le deplace ; ailleurs, cliquer ou glisser deplace la tete de lecture
     if let Some(pos) = resp.interact_pointer_pos() {
         if resp.drag_started() {
-            ed.drag_ch = ed.chapters.iter().filter(|c| (geo.x_of(c.t) - pos.x).abs() <= 6.0).min_by(|a, b| (geo.x_of(a.t) - pos.x).abs().total_cmp(&(geo.x_of(b.t) - pos.x).abs())).map(|c| c.id);
+            // le repere vise est la ou l'on a appuye : le glissement n'est annonce que quelques pixels plus loin
+            let x = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos).x;
+            let far = |c: &ChapterEntry| (geo.x_of(c.t) - x).abs();
+            ed.drag_ch = ed.chapters.iter().filter(|c| far(c) <= 6.0).min_by(|a, b| far(a).total_cmp(&far(b))).map(|c| c.id);
             if let Some(id) = ed.drag_ch { ed.sel = Some(id); }
         }
         let n = ed.frame_of(geo.t_at(pos.x));
@@ -482,5 +511,66 @@ fn timeline(ui: &mut egui::Ui, ed: &mut ChapterEditor) {
     if resp.drag_stopped() { if ed.drag_ch.take().is_some() { ed.sort(); } }
     if resp.hovered() && ed.chapters.iter().any(|c| ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| (geo.x_of(c.t) - p.x).abs() <= 6.0)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> (ProjectModel, ChapterEditor) {
+        let mut m = ProjectModel::default();
+        let mut v = bdauthor_core::model::VideoEntry::new("absente.mp4");
+        v.add_chapter(300.0, "");
+        m.videos.push(v);
+        let mut ed = ChapterEditor::new(&m, 0, Path::new("")).unwrap();
+        ed.info_rx = None;
+        ed.info = Some(VideoMeta { duration: 600.0, fps: 25.0, size: (960, 540) });
+        (m, ed)
+    }
+
+    /// Tirer un repere deplace le chapitre ; tirer a cote ne deplace que la tete de lecture.
+    #[test]
+    fn a_dragged_mark_moves_its_chapter() {
+        for (x0, steps, moved) in [(600.0f32, 1, true), (600.0, 40, true), (700.0, 10, false)] {
+            let (_, mut ed) = editor();
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut step = |ed: &mut ChapterEditor, events: Vec<egui::Event>| {
+                time += 0.016;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0))), time: Some(time), events, ..Default::default() };
+                let _ = ctx.run(input, |ctx| { egui::CentralPanel::default().show(ctx, |ui| timeline(ui, ed)); });
+            };
+            let at = |dx: f32| egui::pos2(x0 + dx, 100.0);
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            step(&mut ed, vec![]);
+            step(&mut ed, vec![egui::Event::PointerMoved(at(0.0))]);
+            step(&mut ed, vec![button(at(0.0), true)]);
+            for k in 1..=steps { step(&mut ed, vec![egui::Event::PointerMoved(at(200.0 * k as f32 / steps as f32))]); }
+            step(&mut ed, vec![button(at(200.0), false)]);
+            assert!(ed.t_of(ed.frame) > 390.0, "la tete suit la souris");
+            if moved { assert!((ed.chapters[0].t - ed.t_of(ed.frame)).abs() < 0.05, "{steps} : {}", ed.chapters[0].t); } else { assert_eq!(ed.chapters[0].t, 300.0); }
+        }
+    }
+
+    /// Fermer par la croix : question seulement si quelque chose serait perdu.
+    #[test]
+    fn closing_asks_only_when_something_would_be_lost() {
+        let (_, mut ed) = editor();
+        assert!(!ed.modified());
+        ed.frame = 100;
+        ed.add_here();
+        assert!(ed.modified());
+        ed.chapters.retain(|c| c.t == 300.0);
+        assert!(!ed.modified());
+        ed.chapters[0].title = "Fin".into();
+        assert!(ed.modified());
+        let ctx = egui::Context::default();
+        ed.ask_close = true;
+        let mut action = None;
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        let _ = ctx.run(input, |ctx| close_question(ctx, &mut ed, &mut action));
+        assert!(!ed.ask_close && action.is_none(), "Echap : on reste dans la fenetre");
     }
 }

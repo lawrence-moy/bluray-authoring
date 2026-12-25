@@ -127,8 +127,19 @@ Seconde recherche (simulateur, éditeurs de menus et de jaquette, export PDF), c
 - [x] Ouvrir un projet oublie ce qui a été lu pour le précédent (`forget_media`).
 - [x] Titre du PDF : accents (UTF-16) et parenthèses gardés (`pdf::pdf_string`).
 - [x] Texte cliquable vide signalé ; image cliquable d'une vidéo à choisir : plus un bouton dans le simulateur, comme sur le disque.
-- Reste : le simulateur n'imite pas le lancement automatique d'une page ; conversion ICC et fenêtres audio, sous-titres et
-  chapitres pas relues en détail.
+
+Troisième recherche (fenêtres audio, sous-titres et chapitres), corrigés :
+- [x] Repère de chapitre impossible à tirer, bords du cadre de rognage : egui n'annonce un glissement qu'après quelques pixels, l'objet
+  visé se cherche donc à `press_origin`, jamais à la position courante (le cadre de rognage n'a pas de test).
+- [x] Décalage audio négatif : le son qui précède la première image est retiré (`film::trim_early_audio`), l'image n'attend plus.
+- [x] Aperçus et forme d'onde : le retard d'une piste est respecté (`ffmpeg::ALIGN_AUDIO`).
+- [x] « fre » et « fra » (et les autres codes doubles) sont la même langue (`subtitle::language_for_code`).
+- [x] Fenêtres de travail : elles suivent leur vidéo ou se ferment (`Windows::follow_videos`, `close_tools`, `rename_videos`). **Toute
+  nouvelle fenêtre liée à une vidéo doit y être ajoutée.**
+- [x] Décodage lent pris pour une sortie audio en panne (`PcmFeed::output_works`) ; extractions simultanées de sous-titres dans des
+  fichiers différents ; lecture arrêtée quand il n'y a plus de réplique ; fichier audio à plusieurs pistes écouté par la première.
+- [x] Fermer l'éditeur de chapitres par la croix demande quoi faire des modifications.
+- Reste : le simulateur n'imite pas le lancement automatique d'une page ; conversion ICC pas relue en détail.
 
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 

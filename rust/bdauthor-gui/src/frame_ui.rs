@@ -28,8 +28,8 @@ pub struct FramePicker {
     thumb_of: Option<usize>,
     /// element de la jaquette (0) ou de l'etiquette (1) : (feuille, rang) ; `item` en est alors le rang
     cover: Option<usize>,
-    video: usize,
-    vfile: String,
+    pub(crate) video: usize,
+    pub(crate) vfile: String,
     file: PathBuf,
     title: String,
     /// proportions du widget (largeur / hauteur)
@@ -48,7 +48,7 @@ pub struct FramePicker {
     tex: Option<egui::TextureHandle>,
     tex_frame: i64,
     tl: Timeline,
-    /// lecture (sans le son) : (flux, image de depart, images recues)
+    /// lecture : (flux, image de depart, images recues)
     playing: Option<crate::player::Player>,
     /// glissement du cadre : (poignee, cadre d'origine, point de depart en fractions)
     crop_drag: Option<(u8, [f64; 4], (f64, f64))>,
@@ -201,8 +201,8 @@ pub fn window(ctx: &egui::Context, fp: &mut FramePicker, model: &mut ProjectMode
     if action == Some(true) {
         let t = (fp.t_of(fp.frame) * 1e4).round() / 1e4;
         let ok_video = model.videos.get(fp.video).is_some_and(|v| v.file == fp.vfile);
-        if let Some(vi) = fp.thumb_of {
-            if let Some(v) = model.videos.get_mut(vi).filter(|_| ok_video) { v.thumb_s = Some(t); changed = true; }
+        if fp.thumb_of.is_some() {
+            if let Some(v) = model.videos.get_mut(fp.video).filter(|_| ok_video) { v.thumb_s = Some(t); changed = true; }
         } else if let Some(sheet) = fp.cover {
             let items = if sheet == 0 { &mut model.cover.items } else { &mut model.label.items };
             if let Some(CoverKind::VideoImage { frame: f }) = items.get_mut(fp.item).map(|it| &mut it.kind) {
@@ -285,7 +285,8 @@ fn picker_ui(ui: &mut egui::Ui, fp: &mut FramePicker, action: &mut Option<bool>)
             ui.ctx().set_cursor_icon(icon);
         }
         if resp.drag_started() {
-            if let Some(q) = resp.interact_pointer_pos() { fp.crop_drag = Some((handle_at(q), c, to_f(q))); }
+            // le bord ou le coin vise est la ou l'on a appuye : le glissement n'est annonce que quelques pixels plus loin
+            if let Some(q) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) { fp.crop_drag = Some((handle_at(q), c, to_f(q))); }
         }
         if resp.dragged() {
             if let (Some((h, o, s)), Some(q)) = (fp.crop_drag, resp.interact_pointer_pos()) {

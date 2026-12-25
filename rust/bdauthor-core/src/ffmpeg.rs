@@ -1460,11 +1460,16 @@ fn peaks_parallel(
     for r in results {
         for (p, v) in peaks.iter_mut().zip(r?) { if v > *p { *p = v; } }
     }
-    if done.load(Ordering::Relaxed) == 0 {
+    // une portion peut etre vide (avant ou apres le son) : la piste entiere, non
+    if to_end && done.load(Ordering::Relaxed) == 0 {
         return Err(Error::Format(tr("no audio in this track").into()));
     }
     Ok(peaks)
 }
+
+/// Filtre qui cale un son decode sans horodatages sur le debut demande : du silence remplace le retard de la piste (son qui
+/// commence apres l'image) et ses trous.
+pub(crate) const ALIGN_AUDIO: &str = "aresample=async=1:first_pts=0";
 
 /// Frequence a laquelle la piste est decodee pour l'enveloppe (Hz).
 const PEAK_RATE: u32 = 4000;
@@ -1486,7 +1491,7 @@ fn peaks_segment(
     }
     c.arg("-i").arg(src).arg("-vn");
     if let Some(n) = track { c.args(["-map", &format!("0:a:{n}")]); }
-    c.args(["-ac", "1", "-ar", &PEAK_RATE.to_string(), "-f", "s16le", "-"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.args(["-af", ALIGN_AUDIO, "-ac", "1", "-ar", &PEAK_RATE.to_string(), "-f", "s16le", "-"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     no_window(&mut c);
     let mut child = c.spawn()?;
     let mut out = child.stdout.take().ok_or_else(|| Error::Format("stdout".into()))?;

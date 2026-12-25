@@ -73,6 +73,37 @@ impl Default for Windows {
     }
 }
 
+impl Windows {
+    /// Ferme les fenetres de travail : elles portent sur le projet que l'on quitte.
+    pub(crate) fn close_tools(&mut self) {
+        (self.sub_preview, self.audio_preview, self.chapter_editor, self.frame_picker) = (None, None, None, None);
+        (self.chapter_request, self.frame_request, self.thumb_request, self.confirm_remove) = (None, None, None, None);
+    }
+
+    /// Les videos ont change de rang (`rank` : nouveau rang, `None` si la video est retiree) : chaque fenetre suit la sienne, ou se
+    /// ferme avec elle.
+    pub(crate) fn follow_videos(&mut self, rank: impl Fn(usize) -> Option<usize>) {
+        fn follow<T>(w: &mut Option<T>, rank: impl Fn(usize) -> Option<usize>, video: impl Fn(&mut T) -> &mut usize) {
+            if let Some(x) = w {
+                let v = video(x);
+                match rank(*v) { Some(n) => *v = n, None => *w = None }
+            }
+        }
+        follow(&mut self.sub_preview, &rank, |p| &mut p.video);
+        follow(&mut self.audio_preview, &rank, |p| &mut p.video);
+        follow(&mut self.chapter_editor, &rank, |e| &mut e.video);
+        follow(&mut self.frame_picker, &rank, |p| &mut p.video);
+        self.confirm_remove = None;
+    }
+
+    /// Les chemins du projet ont ete reecrits (enregistre dans un autre dossier) : les fenetres reconnaissent toujours leur video.
+    pub(crate) fn rename_videos(&mut self, m: &bdauthor_core::model::ProjectModel) {
+        let file = |v: usize| m.videos.get(v).map(|v| v.file.clone());
+        if let Some(e) = &mut self.chapter_editor { if let Some(f) = file(e.video) { e.vfile = f; } }
+        if let Some(p) = &mut self.frame_picker { if let Some(f) = file(p.video) { p.vfile = f; } }
+    }
+}
+
 impl App {
     /// Fenetre « Quitter bdauthor ? » : projet non enregistre ou construction en cours.
     pub(crate) fn quit_window(&mut self, ctx: &egui::Context, busy: bool) {

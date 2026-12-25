@@ -84,8 +84,8 @@ impl AudioOut {
 
     /// Temps entendu depuis le depart (secondes).
     pub(crate) fn position(&self) -> f64 { self.feed.position() }
-    /// Le son a commence a sortir.
-    pub(crate) fn started(&self) -> bool { self.feed.started() }
+    /// La sortie audio demande du son (le decodage peut tarder).
+    pub(crate) fn output_works(&self) -> bool { self.feed.output_works() }
     /// Tout le son a ete joue.
     pub(crate) fn finished(&self) -> bool { self.feed.finished() }
     /// Fige la sortie (le decodage attend, tampon plein) ; faux si la sortie ne sait pas se mettre en pause.
@@ -171,13 +171,13 @@ impl Player {
 
     /// Position du son en cours, `None` s'il n'y en a pas (ou plus).
     fn audio_pos(&mut self) -> Option<f64> {
-        let (finished, started, pos) = match &self.audio { Some(a) => (a.feed.finished(), a.feed.started(), a.feed.position()), None => return None };
+        let (finished, works, pos) = match &self.audio { Some(a) => (a.feed.finished(), a.feed.output_works(), a.feed.position()), None => return None };
         if finished {
             self.audio = None;
             return None;
         }
         // une sortie qui ne tire aucun son (peripherique en defaut) ne doit pas bloquer l'image
-        if !started && self.audio_t0.elapsed() > Duration::from_millis(1500) {
+        if !works && self.audio_t0.elapsed() > Duration::from_millis(1500) {
             self.audio = None;
             self.note = Some(tr("without sound: the audio output does not respond").to_string());
             return None;

@@ -7,7 +7,7 @@ use crate::timeline_ui::{Timeline, TimelineCfg};
 use bdauthor_core::model::{ProjectModel, VideoEntry};
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_core::charset::Charset;
-use bdauthor_core::subtitle::{check_quality, clear_positions, default_language_name, load_cues, load_cues_enc, merge, next_language_id, plain_text, shift, strip_format, strip_notes, Cue, CuePos, HAlign, Language, QualityIssue, QualityLimits, SubSource, SubStyle, SubTrackCfg, VPos};
+use bdauthor_core::subtitle::{check_quality, clear_positions, default_language_name, language_for_code, load_cues, load_cues_enc, merge, plain_text, shift, strip_format, strip_notes, Cue, CuePos, HAlign, Language, QualityIssue, QualityLimits, SubSource, SubStyle, SubTrackCfg, VPos};
 use bdauthor_render::FontRenderer;
 use eframe::egui;
 use std::collections::HashMap;
@@ -25,14 +25,6 @@ fn clean(p: &Path) -> String {
 fn abs(base: &Path, f: &str) -> PathBuf {
     let q = Path::new(f);
     if q.is_absolute() { q.to_path_buf() } else { base.join(q) }
-}
-
-/// Langue du projet portant ce code (creee avec son nom usuel si elle n'existe pas) ; retourne son identifiant.
-pub(crate) fn language_for_code(langs: &mut Vec<Language>, code: &str) -> u32 {
-    if let Some(l) = langs.iter().find(|l| l.code == code) { return l.id; }
-    let id = next_language_id(langs);
-    langs.push(Language { id, name: default_language_name(code), code: code.to_string() });
-    id
 }
 
 /// Reglages d'une piste (fichier, encodage, cadence, decalage, annotations, mise en forme du fichier) : dans la fenetre d'apercu.
@@ -212,7 +204,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
                 if let Some(p) = rfd::FileDialog::new().add_filter(tr("Subtitles"), &["srt", "ass", "ssa", "vtt", "smi", "sami", "sub", "txt", "sbv", "ttml", "dfxp", "xml", "lrc", "stl"]).pick_file() {
                     let mut t = SubTrackCfg::from_file(&clean(&p), "fra");
                     // premiere langue du projet : le francais par defaut ; ensuite, a choisir
-                    if langs.is_empty() { t.lang_id = language_for_code(langs, "fra"); }
+                    if langs.is_empty() { (t.lang_id, t.lang) = language_for_code(langs, "fra"); }
                     v.subs.push(t);
                     changed = true;
                 }
@@ -243,7 +235,7 @@ pub fn panel(ui: &mut egui::Ui, v: &mut VideoEntry, langs: &mut Vec<Language>, p
                             let lang = if s.lang.len() == 3 { s.lang.as_str() } else { "und" };
                             let mut t = SubTrackCfg::embedded(s.index, lang);
                             // la langue annoncee par la piste est ajoutee a la liste du projet si elle n'y est pas
-                            t.lang_id = language_for_code(langs, lang);
+                            (t.lang_id, t.lang) = language_for_code(langs, lang);
                             v.subs.push(t);
                             changed = true;
                         }
@@ -456,6 +448,12 @@ pub struct SubPreview {
     img_rect: egui::Rect,
 }
 
+/// Fichier temporaire d'une extraction, jamais le meme : deux apercus ouverts coup sur coup extraient en meme temps.
+fn extraction_file() -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    std::env::temp_dir().join(format!("bdauthor_apercu_{}_{}.srt", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
 impl SubPreview {
     /// Charge les repliques : un fichier tout de suite, une piste integree par ffmpeg dans un fil separe.
     pub fn new(video: usize, track: usize, t: &SubTrackCfg, video_file: &Path, base: &Path, auto_fps: Option<f64>) -> SubPreview {
@@ -468,9 +466,8 @@ impl SubPreview {
                 std::thread::spawn(move || {
                     let r: Result<Vec<Cue>, String> = (|| {
                         let tools = Tools::locate().map_err(|e| e.to_string())?;
-                        let dst = std::env::temp_dir().join(format!("bdauthor_apercu_{}_{idx}.srt", std::process::id()));
-                        extract_subtitle_srt(&tools, &src, idx, &dst).map_err(|e| e.to_string())?;
-                        let r = load_cues(&dst);
+                        let dst = extraction_file();
+                        let r = extract_subtitle_srt(&tools, &src, idx, &dst).map_err(|e| e.to_string()).and_then(|_| load_cues(&dst));
                         let _ = std::fs::remove_file(&dst);
                         r
                     })();
@@ -633,6 +630,8 @@ pub fn preview_window(ctx: &egui::Context, pv: &mut SubPreview, v: &mut VideoEnt
             return;
         }
         ui.label(egui::RichText::new(name.as_str()).strong());
+        // rien a afficher : la lecture n'aurait plus de bouton pour l'arreter
+        if pv.shown.is_empty() || !matches!(pv.raw, Some(Ok(_))) { pv.playing = None; }
         match &pv.raw {
             None => { ui.horizontal(|ui| { ui.spinner(); ui.label(tr("Extracting the track…")); }); return; }
             Some(Err(e)) => { ui.colored_label(egui::Color32::from_rgb(230, 100, 90), e.as_str()); return; }

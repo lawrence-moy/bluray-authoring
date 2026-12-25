@@ -134,3 +134,29 @@ fn pictures_are_never_stretched() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Une piste avancee (decalage negatif) perd son debut : l'image commence avec le clip, et les chapitres comptes depuis le debut
+/// du clip restent justes.
+#[test]
+fn audio_moved_earlier_does_not_delay_the_picture() {
+    use bdauthor_core::audio::AudioTrackCfg;
+    let Ok(tools) = Tools::locate() else { eprintln!("ffmpeg absent : test ignore"); return };
+    let dir = workdir("avance");
+    let src = source(&tools, &dir);
+    let opts = EncodeOpts { preset: "ultrafast".into(), ..Default::default() };
+    let make = |offset_ms: i64| {
+        let t = AudioTrackCfg { offset_ms, ..AudioTrackCfg::embedded(0, "fra") };
+        bdauthor_core::film::make_film_m2ts_tracks(&tools, &src, &[*b"fra"], &[t], &opts, Some(&dir), &mut |_| {}, &AtomicBool::new(false))
+    };
+    let (clip, _) = make(-1000).unwrap();
+    let sc = bdauthor_core::tsclip::scan_clip(&clip).unwrap();
+    assert!((sc.end90 - sc.start90) as f64 / 90000.0 < 2.1, "duree de l'image, sans attente");
+    let e = bdauthor_core::film::load_encoded_m2ts(&clip).unwrap();
+    let image = e.video.iter().map(|v| v.pts).min().unwrap() as i64;
+    let (a, b) = (e.audio[0].pts as i64, e.audio.last().unwrap().pts as i64);
+    assert!((a - image).abs() < 9000, "le son commence avec l'image");
+    assert!(((b - image) as f64 / 90000.0 - 1.0).abs() < 0.15, "il reste la seconde moitie du son");
+    // rien ne reste de la piste : refuse, avec une explication
+    assert!(make(-60_000).unwrap_err().to_string().contains("offset"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

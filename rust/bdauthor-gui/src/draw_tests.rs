@@ -288,3 +288,39 @@ fn a_cover_with_a_missing_image_is_not_exported() {
     assert!(out.is_file(), "element cache : exporte");
     std::fs::remove_file(&out).unwrap();
 }
+
+/// Les fenetres de travail suivent leur video quand elle change de rang, se ferment avec elle, et avec le projet.
+#[test]
+fn tool_windows_follow_their_video() {
+    use bdauthor_core::audio::AudioTrackCfg;
+    use bdauthor_core::subtitle::SubTrackCfg;
+    let f = std::env::temp_dir().join(format!("bdauthor_suivre_{}.json", std::process::id()));
+    std::fs::write(&f, r#"{"videos":[{"file":"un.mp4"}]}"#).unwrap();
+    let open = |a: &mut App| {
+        let t = SubTrackCfg::from_file("absent.srt", "fra");
+        a.model.videos[0].subs.push(t.clone());
+        a.win.sub_preview = Some(subs_ui::SubPreview::new(0, 0, &t, Path::new("un.mp4"), Path::new(""), None));
+        a.win.chapter_editor = chapters_ui::ChapterEditor::new(&a.model, 0, Path::new(""));
+        a.win.frame_picker = frame_ui::FramePicker::new_thumb(&a.model, 0, Path::new(""));
+    };
+    let mut a = app();
+    open(&mut a);
+    a.move_or_remove(0, Some(1));
+    assert_eq!((a.win.sub_preview.as_ref().unwrap().video, a.win.chapter_editor.as_ref().unwrap().video), (1, 1));
+    assert_eq!(a.win.frame_picker.as_ref().unwrap().video, 1);
+    a.move_or_remove(0, None);
+    assert_eq!((a.win.sub_preview.as_ref().unwrap().video, a.win.chapter_editor.as_ref().unwrap().video), (0, 0));
+    a.model.videos[0].file = "../un.mp4".into();
+    a.win.rename_videos(&a.model);
+    assert_eq!(a.win.chapter_editor.as_ref().unwrap().vfile, "../un.mp4");
+    a.move_or_remove(0, None);
+    assert!(a.win.sub_preview.is_none() && a.win.chapter_editor.is_none() && a.win.frame_picker.is_none());
+    let mut a = app();
+    open(&mut a);
+    a.open_path(f.clone());
+    assert!(a.win.sub_preview.is_none() && a.win.chapter_editor.is_none() && a.win.frame_picker.is_none());
+    std::fs::remove_file(&f).unwrap();
+    // un fichier audio est ecoute par sa premiere piste, celle du disque
+    assert_eq!(audio_ui::source_of("v.mkv", &AudioTrackCfg::from_file("a.mka", "fra"), Path::new("")).1, 0);
+    assert_eq!(audio_ui::source_of("v.mkv", &AudioTrackCfg::embedded(2, "fra"), Path::new("")), (PathBuf::from("v.mkv"), 2));
+}

@@ -68,3 +68,36 @@ fn paced_frames_arrive_faster_than_real_time() {
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Une piste qui commence apres l'image est entendue a sa place, et sa forme d'onde aussi. La sortie qui demande du son est
+/// reconnue meme quand le decodage n'a encore rien donne.
+#[test]
+fn a_late_track_is_heard_at_its_time() {
+    let Ok(tools) = Tools::locate() else { eprintln!("ffmpeg absent : test ignore"); return };
+    let dir = std::env::temp_dir().join(format!("bdauthor_retard_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("tard.mkv");
+    // image de 4 s, son a partir de 2 s
+    assert!(Command::new(&tools.ffmpeg).args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=4", "-itsoffset", "2", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+        "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:a", "flac"]).arg(&f).status().unwrap().success());
+    for (from, wanted) in [(0.0, 2.0), (1.0, 1.0), (3.0, 0.0)] {
+        let feed = PcmFeed::start(&tools, &f, Some(0), from, 48000, 1).unwrap();
+        assert!(!feed.output_works());
+        let src = feed.source();
+        let mut all = Vec::new();
+        let mut buf = vec![0f32; 480];
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !feed.finished() && Instant::now() < deadline {
+            let before = feed.position();
+            src.fill(&mut buf);
+            assert!(feed.output_works());
+            if feed.position() > before { all.extend_from_slice(&buf); } else { std::thread::sleep(Duration::from_millis(1)); }
+        }
+        let first = all.iter().position(|s| s.abs() > 0.01).expect("du son") as f64 / 48000.0;
+        assert!((first - wanted).abs() < 0.05, "depuis {from} s : son a {first} s");
+    }
+    let peaks = bdauthor_core::ffmpeg::audio_peaks(&tools, &f, Some(0), 4.0, 8).unwrap();
+    assert!(peaks[..3].iter().all(|p| *p < 0.01) && peaks[5..].iter().all(|p| *p > 0.05), "{peaks:?}");
+    assert!(bdauthor_core::ffmpeg::audio_peaks_range(&tools, &f, Some(0), 0.0, 1.0, 10).unwrap().iter().all(|p| *p < 0.01));
+    let _ = std::fs::remove_dir_all(&dir);
+}
