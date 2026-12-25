@@ -33,10 +33,10 @@ impl App {
         let zones = doc.zones();
         let base_dir = self.base_dir();
         let vlabels: Vec<String> = (0..self.model.videos.len()).map(|v| bdauthor_core::editor::video_title(&self.model, v)).collect();
-        let vdurs: Vec<Option<f64>> = self.model.videos.iter().map(|v| self.durations.get(&v.file).copied()).collect();
-        let page = self.cover_page;
+        let vdurs: Vec<Option<f64>> = self.model.videos.iter().map(|v| self.media.durations.get(&v.file).copied()).collect();
+        let page = self.cover.page;
         // texte edite sur la feuille : la selection est celle de la feuille
-        let on_sheet = self.cover_text_edit.filter(|e| e.page == page && e.item == i);
+        let on_sheet = self.cover.text_edit.filter(|e| e.page == page && e.item == i);
         let cx = ItemCtx { base_dir, vlabels, vdurs, page, i, on_sheet };
         let mut picks = ItemPicks::default();
         let it = &mut doc.items_mut()[i];
@@ -45,7 +45,7 @@ impl App {
             changed |= ui.add(egui::TextEdit::singleline(&mut it.name).hint_text(tr("(optional)")).desired_width(220.0)).changed();
         });
         changed |= self.cover_kind_ui(ui, it, &cx, &mut picks);
-        if picks.video_frame { self.cover_frame_request = Some((self.cover_page as usize, i)); }
+        if picks.video_frame { self.cover.frame_request = Some((self.cover.page as usize, i)); }
         if picks.image {
             if let Some(f) = rfd::FileDialog::new().add_filter(tr("Images"), &IMG_EXT).pick_file() {
                 let rel = self.relative(&f);
@@ -311,7 +311,7 @@ impl App {
                 if ui.selectable_label(t.video == Some(v), vname(v)).clicked() { t.video = Some(v); changed = true; }
             }
         });
-        let n = t.video.and_then(|v| self.model.videos.get(v)).map_or(0, |e| e.chapter_list(self.durations.get(&e.file).copied()).len());
+        let n = t.video.and_then(|v| self.model.videos.get(v)).map_or(0, |e| e.chapter_list(self.media.durations.get(&e.file).copied()).len());
         ui.label(egui::RichText::new(if n == 0 { tr("No chapters on the disc for this video (at least 2 are needed; automatic chapters appear once the video has been read).").to_string() } else { trf!("{} chapters", n) }).weak());
         // colonnes, dans l'ordre
         ui.label(tr("Columns (in this order)"));

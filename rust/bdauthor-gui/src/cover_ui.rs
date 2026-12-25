@@ -6,6 +6,7 @@ use bdauthor_core::barcode::{self, BarcodeKind};
 use bdauthor_core::cover::{CaseKind, ChapterField, ChapterTable, InfoField, InfoTable, LineArrow, LineStyle, ShapeKind, VAlign, layer_state, layers_or_default, normalize_layers, Cover, CoverItem, CoverKind, CoverLayer, DiscLabel, SheetDoc, FIELDS, FORMATS};
 use bdauthor_core::design::Align;
 use bdauthor_core::arrange::ItemAlign;
+use bdauthor_core::history::History;
 use bdauthor_core::icc::{ColorOut, Intent, Proof};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -557,13 +558,105 @@ fn spawn_export<D: SheetDoc + Send + 'static>(doc: D, kind: ExportKind, color: C
     });
 }
 
+/// Etat de l'editeur de jaquette et d'etiquette : selection, gestes, vue, apercu et export.
+pub(crate) struct CoverUi {
+    /// onglet Jaquette : element selectionne, texture de l'apercu, compteurs de modification / de rendu
+    pub(crate) sel: Option<usize>,
+    /// elements selectionnes en plus de `sel` (selection multiple)
+    pub(crate) extra: Vec<usize>,
+    /// rectangle de selection en cours : point de depart (mm) et selection de base
+    pub(crate) marquee: Option<((f64, f64), Vec<usize>)>,
+    /// presse-papiers des elements de jaquette (partage jaquette / etiquette)
+    pub(crate) clip: Vec<bdauthor_core::cover::CoverItem>,
+    pub(crate) paste_n: usize,
+    /// aimantation et zone de securite
+    pub(crate) snap: bool,
+    /// grille d'aimantation de la jaquette (pas en mm)
+    pub(crate) grid: bool,
+    pub(crate) grid_mm: f64,
+    pub(crate) safe: bool,
+    /// image de video d'un element de la jaquette (0) ou de l'etiquette (1) a choisir : (feuille, element)
+    pub(crate) frame_request: Option<(usize, usize)>,
+    /// texte edite directement sur l'apercu de la feuille (double clic)
+    pub(crate) text_edit: Option<SheetTextEdit>,
+    pub(crate) frames: CoverFrames,
+    pub(crate) tex: Option<egui::TextureHandle>,
+    pub(crate) edit_gen: u64,
+    pub(crate) preview_gen: u64,
+    /// 0 : jaquette, 1 : etiquette de disque
+    pub(crate) page: u8,
+    /// calque actif (recoit les nouveaux elements)
+    pub(crate) layer: usize,
+    /// vue de la jaquette : zoom (1 = feuille entiere), decalage, deplacement en cours, regles en pouces, finesse (dpi) de l'apercu
+    pub(crate) zoom: f32,
+    pub(crate) pan: egui::Vec2,
+    pub(crate) panning: bool,
+    pub(crate) inch: bool,
+    /// export PNG / TIFF rogne au format fini
+    pub(crate) png_trim: bool,
+    /// epreuvage a l'ecran : apercu dans les couleurs d'impression CMJN
+    pub(crate) proof: bool,
+    /// couleurs d'impression preparees (profil lu, conversions precalculees) : (cle reglage + date du fichier, resultat)
+    pub(crate) print_cache: Option<(String, Result<(bdauthor_core::icc::ColorOut, Option<std::sync::Arc<bdauthor_core::icc::Proof>>), String>)>,
+    pub(crate) tex_dpi: u32,
+    /// calques replies dans la liste, calque en cours de renommage
+    pub(crate) closed: HashSet<usize>,
+    pub(crate) layer_edit: Option<(usize, String)>,
+    /// historique annuler / refaire de (jaquette, etiquette)
+    pub(crate) hist: Option<History<(bdauthor_core::cover::Cover, bdauthor_core::cover::DiscLabel)>>,
+    /// redimensionnement / deplacement a la souris en cours
+    pub(crate) drag: Option<CoverDrag>,
+    /// export PDF en arriere-plan : message final
+    pub(crate) export_rx: Option<Receiver<String>>,
+    /// valeurs des champs automatiques utilisees pour l'apercu
+    pub(crate) vars_seen: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for CoverUi {
+    fn default() -> Self {
+        CoverUi {
+            sel: None,
+            extra: Vec::new(),
+            marquee: None,
+            clip: Vec::new(),
+            paste_n: 0,
+            snap: true,
+            grid: false,
+            grid_mm: 5.0,
+            safe: false,
+            frame_request: None,
+            text_edit: None,
+            frames: Default::default(),
+            tex: None,
+            edit_gen: 1,
+            preview_gen: 0,
+            page: 0,
+            layer: 0,
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            panning: false,
+            inch: false,
+            png_trim: false,
+            proof: false,
+            print_cache: None,
+            tex_dpi: 0,
+            closed: HashSet::new(),
+            layer_edit: None,
+            hist: None,
+            drag: None,
+            export_rx: None,
+            vars_seen: Default::default(),
+        }
+    }
+}
+
 impl App {
     pub(crate) fn cover_screen(&mut self, ctx: &egui::Context, busy: bool) {
         self.cover_history_step(ctx);
         // fin de l'export en arriere-plan
-        match self.cover_export_rx.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok(m)) => { self.notice = m; self.cover_export_rx = None; }
-            Some(Err(TryRecvError::Disconnected)) => { self.notice = tr("Export interrupted.").into(); self.cover_export_rx = None; }
+        match self.cover.export_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(m)) => { self.notice = m; self.cover.export_rx = None; }
+            Some(Err(TryRecvError::Disconnected)) => { self.notice = tr("Export interrupted.").into(); self.cover.export_rx = None; }
             Some(Err(TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             None => {}
         }
@@ -579,17 +672,17 @@ impl App {
 
     fn cover_changed(&mut self) {
         self.dirty = true;
-        self.cover_gen += 1;
+        self.cover.edit_gen += 1;
     }
 
     /// Champs automatiques, plus les fichiers des images de video deja extraites.
     fn cover_vars(&self) -> BTreeMap<String, String> {
-        let mut v = self.model.cover_vars(&self.durations, current_year());
+        let mut v = self.model.cover_vars(&self.media.durations, current_year());
         // tableaux d'informations : valeurs de chaque video et intitules dans la langue de l'interface
-        v.extend(self.model.cover_info_vars(&self.durations, &self.video_sizes));
+        v.extend(self.model.cover_info_vars(&self.media.durations, &self.media.video_sizes));
         for f in InfoField::ALL { v.insert(bdauthor_core::cover::info_label_key(f), info_label(f).to_string()); }
         for f in ChapterField::ALL { v.insert(bdauthor_core::cover::chapter_label_key(f), chapter_label(f).to_string()); }
-        for (k, (_, p)) in &self.cover_frames.ready { v.insert(k.clone(), p.to_string_lossy().into_owned()); }
+        for (k, (_, p)) in &self.cover.frames.ready { v.insert(k.clone(), p.to_string_lossy().into_owned()); }
         v
     }
 
@@ -603,30 +696,30 @@ impl App {
     /// Recoit les images extraites et lance l'extraction de celles qui manquent ; rend vrai si l'apercu doit etre refait.
     fn cover_frames_poll(&mut self, ctx: &egui::Context) -> bool {
         let mut redraw = false;
-        while let Ok((key, file, res)) = self.cover_frames.rx.try_recv() {
+        while let Ok((key, file, res)) = self.cover.frames.rx.try_recv() {
             let tag = format!("{key}\u{1}{file}");
-            self.cover_frames.pending.remove(&tag);
+            self.cover.frames.pending.remove(&tag);
             match res {
-                Ok(p) => { self.cover_frames.ready.insert(key, (file, p)); }
-                Err(_) => { self.cover_frames.failed.insert(tag); }
+                Ok(p) => { self.cover.frames.ready.insert(key, (file, p)); }
+                Err(_) => { self.cover.frames.failed.insert(tag); }
             }
             redraw = true;
         }
         let needed = self.model.cover_frames();
         // une image dont la video a change (autre fichier au meme rang) n'est plus bonne
-        let before = self.cover_frames.ready.len();
+        let before = self.cover.frames.ready.len();
         let cur: HashMap<&String, String> = needed.iter().map(|(k, v, _)| (k, self.model.videos[*v].file.clone())).collect();
-        self.cover_frames.ready.retain(|k, (file, _)| cur.get(k).is_some_and(|f| f == file));
-        if self.cover_frames.ready.len() != before { redraw = true; }
+        self.cover.frames.ready.retain(|k, (file, _)| cur.get(k).is_some_and(|f| f == file));
+        if self.cover.frames.ready.len() != before { redraw = true; }
         for (key, v, fr) in needed {
             let file = self.model.videos[v].file.clone();
             let tag = format!("{key}\u{1}{file}");
-            if self.cover_frames.ready.contains_key(&key) || self.cover_frames.pending.contains(&tag) || self.cover_frames.failed.contains(&tag) { continue; }
+            if self.cover.frames.ready.contains_key(&key) || self.cover.frames.pending.contains(&tag) || self.cover.frames.failed.contains(&tag) { continue; }
             let Some(src) = self.cover_video_path(v) else { continue };
             let dst = frame_png_path(&key, &file);
-            if dst.is_file() { self.cover_frames.ready.insert(key, (file, dst)); redraw = true; continue; }
-            self.cover_frames.pending.insert(tag);
-            let (tx, ctx2) = (self.cover_frames.tx.clone(), ctx.clone());
+            if dst.is_file() { self.cover.frames.ready.insert(key, (file, dst)); redraw = true; continue; }
+            self.cover.frames.pending.insert(tag);
+            let (tx, ctx2) = (self.cover.frames.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let r = extract_cover_frame(&src, &fr, &dst).map(|_| dst);
                 let _ = tx.send((key, file, r));
@@ -639,10 +732,10 @@ impl App {
     /// Avant un export : extrait tout de suite les images qui manquent (l'export attend).
     fn cover_frames_now(&mut self) {
         for (key, v, fr) in self.model.cover_frames() {
-            if self.cover_frames.ready.contains_key(&key) { continue; }
+            if self.cover.frames.ready.contains_key(&key) { continue; }
             let file = self.model.videos[v].file.clone();
             let (Some(src), dst) = (self.cover_video_path(v), frame_png_path(&key, &file)) else { continue };
-            if dst.is_file() || extract_cover_frame(&src, &fr, &dst).is_ok() { self.cover_frames.ready.insert(key, (file, dst)); }
+            if dst.is_file() || extract_cover_frame(&src, &fr, &dst).is_ok() { self.cover.frames.ready.insert(key, (file, dst)); }
         }
     }
 
@@ -650,9 +743,9 @@ impl App {
     fn cover_history_step(&mut self, ctx: &egui::Context) {
         let ms = self.t0.elapsed().as_millis() as u64;
         let cur = (self.model.cover.clone(), self.model.label.clone());
-        self.cover_hist.get_or_insert_with(|| bdauthor_core::history::History::new(&cur)).observe(&cur, ms);
+        self.cover.hist.get_or_insert_with(|| bdauthor_core::history::History::new(&cur)).observe(&cur, ms);
         // une zone de saisie du panneau garde ses propres Ctrl+Z ; le texte edite sur la feuille utilise l'historique de la jaquette
-        let on_sheet = self.cover_text_edit.is_some_and(|e| e.focused);
+        let on_sheet = self.cover.text_edit.is_some_and(|e| e.focused);
         if ctx.wants_keyboard_input() && !on_sheet { return; }
         if let Some(redo) = crate::shortcuts::undo_redo(ctx) { self.cover_undo_redo(redo); }
     }
@@ -665,25 +758,25 @@ impl App {
 
     /// La prochaine modification de la jaquette commence une nouvelle etape d'annulation.
     fn cover_checkpoint(&mut self) {
-        if let Some(h) = &mut self.cover_hist { h.checkpoint(); }
+        if let Some(h) = &mut self.cover.hist { h.checkpoint(); }
     }
 
     fn cover_undo_redo(&mut self, redo: bool) {
         // texte edite sur la feuille : on y reste, le curseur va a l'endroit modifie
-        let editing = self.cover_text_edit;
+        let editing = self.cover.text_edit;
         let before = editing.as_ref().and_then(|e| self.sheet_text(e));
         let mut cur = (self.model.cover.clone(), self.model.label.clone());
-        let ok = match &mut self.cover_hist {
+        let ok = match &mut self.cover.hist {
             Some(h) => if redo { h.redo(&mut cur) } else { h.undo(&mut cur) },
             None => false,
         };
         if ok {
             (self.model.cover, self.model.label) = cur;
             self.cover_select_only(None);
-            self.cover_drag = None;
-            self.cover_marquee = None;
-            self.cover_closed.clear();
-            self.cover_layer_edit = None;
+            self.cover.drag = None;
+            self.cover.marquee = None;
+            self.cover.closed.clear();
+            self.cover.layer_edit = None;
             self.cover_changed();
             if let (Some(mut e), Some(old)) = (editing, before) {
                 if let Some(new) = self.sheet_text(&e) {
@@ -700,7 +793,7 @@ impl App {
                     }
                     (e.dragging, e.goal) = (false, None);
                     self.cover_select_only(Some(e.item));
-                    self.cover_text_edit = Some(e);
+                    self.cover.text_edit = Some(e);
                 }
             }
         }
@@ -709,25 +802,25 @@ impl App {
     fn cover_panel(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         // annuler / retablir : Ctrl+Z / Ctrl+Y et menu Edition (pas de boutons en double ici)
-        let mut page = self.cover_page;
+        let mut page = self.cover.page;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut page, 0, tr("Cover"));
             ui.selectable_value(&mut page, 1, tr("Disc label"));
         });
-        if page != self.cover_page {
-            self.cover_page = page;
-            self.cover_closed.clear();
-            self.cover_layer_edit = None;
-            self.cover_layer = 0;
-            self.cover_zoom = 1.0;
-            self.cover_pan = egui::Vec2::ZERO;
+        if page != self.cover.page {
+            self.cover.page = page;
+            self.cover.closed.clear();
+            self.cover.layer_edit = None;
+            self.cover.layer = 0;
+            self.cover.zoom = 1.0;
+            self.cover.pan = egui::Vec2::ZERO;
             self.cover_select_only(None);
-            self.cover_drag = None;
-            self.cover_marquee = None;
-            self.cover_tex = None;
-            self.cover_gen += 1;
+            self.cover.drag = None;
+            self.cover.marquee = None;
+            self.cover.tex = None;
+            self.cover.edit_gen += 1;
         }
-        if self.cover_page == 0 {
+        if self.cover.page == 0 {
             ui.heading(tr("Cover"));
             crate::help(ui, if self.model.cover.case == CaseKind::Jewel {
                 tr("Jewel case: two pieces to cut out on the same sheet, the booklet (under the lid) at the top and the tray card (under the disc tray, folded at its two spines) at the bottom. All measurements are in millimeters, from the top-left corner of the trimmed sheet (so the bleed has negative values).")
@@ -742,7 +835,7 @@ impl App {
         }
         ui.separator();
         ui.heading(tr("Items"));
-        if self.cover_page == 0 {
+        if self.cover.page == 0 {
             let mut d = std::mem::take(&mut self.model.cover);
             changed |= self.items_ui(ui, &mut d);
             self.model.cover = d;
@@ -752,7 +845,7 @@ impl App {
             self.model.label = d;
         }
         ui.separator();
-        if self.cover_export_rx.is_some() {
+        if self.cover.export_rx.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(tr("Exporting… (you can keep working)"));
@@ -764,11 +857,11 @@ impl App {
                 let pdf_tip = if cmyk { tr("Image converted to CMYK at the chosen resolution, in a PDF with exact dimensions (PDF/X-1a with the printer’s profile)") } else { tr("Image at the chosen resolution, in a PDF with exact dimensions") };
                 if ui.button(tr("Export to PDF…")).on_hover_text(pdf_tip).clicked() { self.cover_export(ExportKind::Pdf); }
                 if cmyk {
-                    if ui.button(tr("Export to TIFF (CMYK)…")).on_hover_text(tr("CMYK image at the chosen resolution, with the resolution and the color profile saved in the file (PNG cannot hold CMYK)")).clicked() { self.cover_export(ExportKind::Tiff { trim: self.cover_png_trim }); }
-                } else if ui.button(tr("Export to PNG…")).on_hover_text(tr("Image at the chosen resolution (the resolution is saved in the file)")).clicked() { self.cover_export(ExportKind::Png { trim: self.cover_png_trim }); }
+                    if ui.button(tr("Export to TIFF (CMYK)…")).on_hover_text(tr("CMYK image at the chosen resolution, with the resolution and the color profile saved in the file (PNG cannot hold CMYK)")).clicked() { self.cover_export(ExportKind::Tiff { trim: self.cover.png_trim }); }
+                } else if ui.button(tr("Export to PNG…")).on_hover_text(tr("Image at the chosen resolution (the resolution is saved in the file)")).clicked() { self.cover_export(ExportKind::Png { trim: self.cover.png_trim }); }
                 if ui.button(tr("Print on A4…")).on_hover_text(tr("A4 PDF with the cover at actual size, centered, with crop marks: print at 100% (without “fit to page”), then cut out")).clicked() { self.cover_export(ExportKind::A4); }
             });
-            ui.checkbox(&mut self.cover_png_trim, if cmyk { tr("TIFF trimmed to the finished format (without bleed)") } else { tr("PNG trimmed to the finished format (without bleed)") });
+            ui.checkbox(&mut self.cover.png_trim, if cmyk { tr("TIFF trimmed to the finished format (without bleed)") } else { tr("PNG trimmed to the finished format (without bleed)") });
         }
         if changed { self.cover_changed(); }
     }
@@ -782,27 +875,27 @@ impl App {
         let path = pc.profile_path(&base);
         let stamp = path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok()));
         let key = format!("{:?}|{:?}|{:?}", path, stamp, pc.intent);
-        if let Some((k, r)) = &self.cover_print_cache {
+        if let Some((k, r)) = &self.cover.print_cache {
             if *k == key { return r.clone(); }
         }
         let r = pc.output(&base).map(|c| {
             let proof = match &c { ColorOut::Cmyk(t) => Proof::new(t).map(std::sync::Arc::new), ColorOut::Rgb => None };
             (c, proof)
         });
-        self.cover_print_cache = Some((key, r.clone()));
+        self.cover.print_cache = Some((key, r.clone()));
         r
     }
 
     /// Epreuvage a appliquer a l'apercu (case cochee, CMJN avec un profil qui le permet).
     fn cover_proof_now(&mut self) -> Option<std::sync::Arc<Proof>> {
-        if !self.cover_proof || !self.model.print.cmyk { return None; }
+        if !self.cover.proof || !self.model.print.cmyk { return None; }
         self.print_output().ok().and_then(|(_, p)| p)
     }
 
     /// Reglages des couleurs d'impression (communs a la jaquette et a l'etiquette).
     fn print_color_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        let before = (self.model.print.clone(), self.cover_proof);
+        let before = (self.model.print.clone(), self.cover.proof);
         egui::CollapsingHeader::new(tr("Print colors")).default_open(false).show(ui, |ui| {
             ui.horizontal(|ui| {
                 changed |= ui.radio_value(&mut self.model.print.cmyk, false, tr("RGB (sRGB)")).on_hover_text(tr("For home printing, online photo printing and screens: the files are tagged sRGB")).changed();
@@ -823,7 +916,7 @@ impl App {
                             None => { ui.colored_label(Color32::from_rgb(220, 150, 40), tr("Without a profile, the conversion is only approximate: ask your printer for their ICC profile (for example ISO Coated v2 / PSO Coated v3 for European offset, GRACoL or SWOP in North America).")); }
                         }
                         ui.add_enabled_ui(proof.is_some(), |ui| {
-                            ui.checkbox(&mut self.cover_proof, tr("Preview the print colors on screen")).on_hover_text(tr("Soft proof: the preview shows the colors as the profile will print them (colors out of the press gamut look duller). Editing is unchanged."));
+                            ui.checkbox(&mut self.cover.proof, tr("Preview the print colors on screen")).on_hover_text(tr("Soft proof: the preview shows the colors as the profile will print them (colors out of the press gamut look duller). Editing is unchanged."));
                         });
                     }
                     Ok(_) => {}
@@ -832,14 +925,14 @@ impl App {
                 crate::help(ui, tr("The PDF is converted to CMYK with the profile and written as PDF/X-1a (profile embedded as output intent, trim and bleed boxes, crop marks in black only), the format print shops expect. The image export becomes a CMYK TIFF. Rich blacks and the ink limit come from the profile."));
             }
         });
-        if (self.model.print.clone(), self.cover_proof) != before { self.cover_gen += 1; }
+        if (self.model.print.clone(), self.cover.proof) != before { self.cover.edit_gen += 1; }
         changed
     }
 
     /// Choisit le fichier puis lance le rendu et l'ecriture du PDF dans un fil separe.
     fn cover_export(&mut self, kind: ExportKind) {
-        let name = if self.cover_page == 0 { "jaquette" } else { "etiquette" };
-        let what = if self.cover_page == 0 { tr("Cover") } else { tr("Label") };
+        let name = if self.cover.page == 0 { "jaquette" } else { "etiquette" };
+        let what = if self.cover.page == 0 { tr("Cover") } else { tr("Label") };
         let suffix = if self.model.print.cmyk { "_cmjn" } else { "" };
         let (ext, label, file) = match kind {
             ExportKind::Pdf => ("pdf", "PDF", format!("{name}{suffix}.pdf")),
@@ -857,16 +950,16 @@ impl App {
         self.cover_frames_now();
         let (base, vars) = (self.base_dir(), self.cover_vars());
         let (tx, rx) = channel();
-        if self.cover_page == 0 { spawn_export(self.model.cover.clone(), kind, color, what, base, vars, path, tx); }
+        if self.cover.page == 0 { spawn_export(self.model.cover.clone(), kind, color, what, base, vars, path, tx); }
         else { spawn_export(self.model.label.clone(), kind, color, what, base, vars, path, tx); }
-        self.cover_export_rx = Some(rx);
+        self.cover.export_rx = Some(rx);
         self.notice = tr("Exporting…").into();
     }
 
     fn cover_central(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         // avant de sortir la feuille du modele (`take` ci-dessous) : l'extraction a besoin de voir les elements
-        if self.cover_frames_poll(ctx) { self.cover_gen += 1; }
-        if self.cover_page == 0 {
+        if self.cover_frames_poll(ctx) { self.cover.edit_gen += 1; }
+        if self.cover.page == 0 {
             let mut d = std::mem::take(&mut self.model.cover);
             self.sheet_central(ui, ctx, &mut d);
             self.model.cover = d;
@@ -879,29 +972,29 @@ impl App {
 
     /// Elements selectionnes (principal et supplementaires), tries et sans doublon.
     fn cover_selection(&self, len: usize) -> Vec<usize> {
-        let mut v: Vec<usize> = self.cover_sel.into_iter().chain(self.cover_extra.iter().copied()).filter(|&i| i < len).collect();
+        let mut v: Vec<usize> = self.cover.sel.into_iter().chain(self.cover.extra.iter().copied()).filter(|&i| i < len).collect();
         v.sort_unstable();
         v.dedup();
         v
     }
 
     fn cover_select_only(&mut self, i: Option<usize>) {
-        self.cover_sel = i;
-        self.cover_extra.clear();
+        self.cover.sel = i;
+        self.cover.extra.clear();
     }
 
     /// Selection de `v`, `primary` etant l'element principal.
     fn cover_set_selection(&mut self, v: Vec<usize>, primary: usize) {
-        self.cover_sel = Some(primary);
-        self.cover_extra = v.into_iter().filter(|&e| e != primary).collect();
+        self.cover.sel = Some(primary);
+        self.cover.extra = v.into_iter().filter(|&e| e != primary).collect();
     }
 
     /// Copie la selection dans le presse-papiers de l'application ; faux si rien n'est selectionne.
     fn cover_copy(&mut self, doc: &dyn SheetDoc) -> bool {
         let sel = self.cover_selection(doc.items().len());
         if sel.is_empty() { return false; }
-        self.cover_clip = sel.iter().map(|&i| doc.items()[i].clone()).collect();
-        self.cover_paste_n = 0;
+        self.cover.clip = sel.iter().map(|&i| doc.items()[i].clone()).collect();
+        self.cover.paste_n = 0;
         true
     }
 
@@ -915,12 +1008,12 @@ impl App {
 
     /// Colle le presse-papiers (decale de 5 mm a chaque collage, y compris d'un onglet a l'autre : jaquette <-> etiquette).
     fn cover_paste(&mut self, doc: &mut dyn SheetDoc) -> bool {
-        if self.cover_clip.is_empty() { return false; }
-        self.cover_paste_n += 1;
-        let off = 5.0 * self.cover_paste_n as f64;
+        if self.cover.clip.is_empty() { return false; }
+        self.cover.paste_n += 1;
+        let off = 5.0 * self.cover.paste_n as f64;
         let nl = layers_or_default(doc.layers()).len();
         let first = doc.items().len();
-        for it in self.cover_clip.clone() {
+        for it in self.cover.clip.clone() {
             let mut c = it;
             c.x += off;
             c.y += off;
@@ -956,7 +1049,7 @@ impl App {
         let (Ok(r), Some(it)) = (&self.renderer, doc.items().get(i)) else { return SheetTextGeom::default() };
         let CoverKind::Text { text, fx, .. } = &it.kind else { return SheetTextGeom::default() };
         let sub = bdauthor_core::rich::substitute_map(text, &fx.spans, vars);
-        let dpi = self.cover_tex_dpi.max(PREVIEW_DPI);
+        let dpi = self.cover.tex_dpi.max(PREVIEW_DPI);
         let (base, bleed) = (self.base_dir(), doc.bleed_mm());
         // texte vide : rien n'est dessine, le curseur est place comme pour une espace
         let decor = bdauthor_core::cover::item_decor(it, bleed, dpi, &base, vars).or_else(|| {
@@ -989,7 +1082,7 @@ impl App {
     /// mise en forme a change.
     #[allow(clippy::too_many_arguments)]
     fn cover_text_on_sheet(&mut self, ctx: &egui::Context, resp: &egui::Response, painter: &egui::Painter, doc: &mut dyn SheetDoc, g: &SheetTextGeom, viewport: Rect, to_screen: &dyn Fn(f64, f64) -> egui::Pos2) -> bool {
-        let Some(mut ed) = self.cover_text_edit else { return false };
+        let Some(mut ed) = self.cover.text_edit else { return false };
         let it = &mut doc.items_mut()[ed.item];
         // cadre du texte a l'ecran (tourne avec lui) et rectangle qui l'englobe
         let quad = bdauthor_core::rotate::corners((it.x, it.y, it.w, it.h), it.rot).map(|(x, y)| to_screen(x, y));
@@ -1114,14 +1207,14 @@ impl App {
             });
         });
         ed.focused = resp.has_focus();
-        self.cover_text_edit = if done { resp.surrender_focus(); None } else { Some(ed) };
+        self.cover.text_edit = if done { resp.surrender_focus(); None } else { Some(ed) };
         if checkpoint { self.cover_checkpoint(); }
         changed
     }
 
     /// Clavier : copier / couper / coller (evenements egui, marqueur dans le presse-papiers systeme), fleches, Suppr.
     fn cover_keys(&mut self, ctx: &egui::Context, doc: &mut dyn SheetDoc) -> bool {
-        if ctx.wants_keyboard_input() || self.cover_drag.is_some() || self.cover_text_edit.is_some() { return false; }
+        if ctx.wants_keyboard_input() || self.cover.drag.is_some() || self.cover.text_edit.is_some() { return false; }
         use egui::Modifiers;
         let (copy, cut, paste) = crate::shortcuts::clipboard(ctx, COVER_MARK);
         let mut changed = false;

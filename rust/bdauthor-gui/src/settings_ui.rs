@@ -11,21 +11,21 @@ use std::path::{Path, PathBuf};
 impl App {
     /// Fenetre des reglages.
     pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_config;
+        let mut open = self.win.show_config;
         // une fenetre systeme existe tant qu'on l'appelle : seulement quand elle est ouverte
         if open { os_window(ctx, "configuration", tr("Settings"), [640.0, 480.0], &mut open, &mut |ui| self.settings_page(ui)); }
-        self.show_config = open;
+        self.win.show_config = open;
     }
 
     /// Contenu de la fenetre : onglet choisi, puis enregistrement de ce qui a change.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let before = self.cfg.clone();
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.config_tab, 0, tr("General"));
-            ui.selectable_value(&mut self.config_tab, 1, tr("Page editor"));
+            ui.selectable_value(&mut self.win.config_tab, 0, tr("General"));
+            ui.selectable_value(&mut self.win.config_tab, 1, tr("Page editor"));
         });
         ui.separator();
-        if self.config_tab == 1 {
+        if self.win.config_tab == 1 {
             ui.checkbox(&mut self.cfg.page_veil, tr("Show a veil over the selected widget"));
             crate::help(ui, tr("On: the selected widget is covered with a light veil, in addition to its frame. Off: only the frame is shown, so the widget stays fully visible."));
             if self.cfg != before { self.cfg.save(); }
@@ -36,7 +36,7 @@ impl App {
         self.language_settings(ui);
         ui.separator();
         ui.checkbox(&mut self.cfg.adaptive_preview, tr("Adjust preview refresh while dragging"));
-        ui.label(trf!("Last preview render: {} ms", format!("{:.1}", self.render_ms)));
+        ui.label(trf!("Last preview render: {} ms", format!("{:.1}", self.ed.render_ms)));
         crate::help(ui, tr("On: the preview is redrawn at the pace your machine can sustain (the frame always follows the mouse without delay). Off: the preview is redrawn on every frame, which is smoother on a fast machine but may slow down on a busy page."));
         ui.separator();
         ui.horizontal(|ui| {

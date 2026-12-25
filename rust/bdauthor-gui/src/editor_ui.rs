@@ -3,11 +3,13 @@ use crate::i18n::{tr, trf};
 use crate::App;
 use bdauthor_core::design::{Align, Item, Kind, NavAction, NavLink, PageDesign, SlotReturn, Target};
 use bdauthor_core::arrange::ItemAlign;
+use bdauthor_core::history::History;
 use bdauthor_core::editor::{MenuId, sim_buttons, align_items, add_layer, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, dragged_rotated, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
 use bdauthor_core::ffmpeg::{extract_thumbnail_rgba, probe, Tools};
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_render::{cover_resize, PreviewSlot};
 use eframe::egui::{self, pos2, vec2, Color32, Key, Rect, Sense, Stroke};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -339,28 +341,137 @@ fn destination_combo(ui: &mut egui::Ui, target: &mut Option<Target>, targets: &[
     });
 }
 
+/// Etat de l'editeur de menus : page affichee, selection, gestes, vue et apercu.
+pub(crate) struct EditorUi {
+    pub(crate) cur: Option<PageRef>,
+    /// menu montre dans l'editeur : principal, pop-up commun, ou pop-up d'une video
+    pub(crate) menu: bdauthor_core::editor::MenuId,
+    /// video sur laquelle l'apercu du menu pop-up est pose
+    pub(crate) popup_preview: usize,
+    pub(crate) history: History<bdauthor_core::design::Designs>,
+    pub(crate) last_preview: std::time::Instant,
+    /// duree du dernier rendu d'apercu (ms)
+    pub(crate) render_ms: f32,
+    /// element montre selectionne dans l'apercu courant
+    pub(crate) preview_sel: Option<usize>,
+    /// etat « active » montre dans l'apercu courant
+    pub(crate) preview_act: bool,
+    /// image du halo anime montree dans l'apercu (simulation)
+    pub(crate) preview_pulse: usize,
+    /// pas des animations de l'etat normal montre dans l'apercu (+ 1 ; 0 : images fixes)
+    pub(crate) preview_nstep: usize,
+    /// apercu de l'animation personnalisee de l'element selectionne (hors simulation)
+    pub(crate) anim_preview: bool,
+    /// depart de l'animation de l'apercu : (element selectionne, apercu actif, simulation) et instant ; relancee a chaque nouvelle selection
+    pub(crate) anim_key: (Option<usize>, bool, bool, bool),
+    pub(crate) anim_t0: std::time::Instant,
+    /// simulation de la telecommande en cours
+    pub(crate) sim: Option<crate::sim_ui::Sim>,
+    pub(crate) sel_item: Option<usize>,
+    /// autres elements selectionnes avec `sel_item` (Maj+clic) : deplaces et alignes ensemble
+    pub(crate) extra_sel: Vec<usize>,
+    /// presse-papiers des widgets (copier / couper / coller, y compris d'une page a l'autre)
+    pub(crate) clipboard: Vec<bdauthor_core::design::Item>,
+    pub(crate) clip_from: Option<PageRef>,
+    /// le presse-papiers vient d'un « couper » : les widgets collés gardent leur nom
+    pub(crate) clip_cut: bool,
+    /// vue de l'apercu : zoom (1 = page entiere), decalage en pixels, page a laquelle elle se rapporte, deplacement en cours
+    pub(crate) view_zoom: f32,
+    pub(crate) view_pan: egui::Vec2,
+    pub(crate) view_page: Option<PageRef>,
+    pub(crate) view_panning: bool,
+    pub(crate) paste_n: i32,
+    /// rectangle de selection en cours (depart sur le plan, selection de depart si Maj)
+    pub(crate) marquee: Option<((f32, f32), Vec<usize>)>,
+    /// calque ou vont les nouveaux elements (identifiant ; 0 : celui de l'element selectionne, sinon le premier plan)
+    pub(crate) active_layer: u32,
+    /// calque en cours de renommage : (page, identifiant, nom saisi)
+    pub(crate) layer_edit: Option<(usize, u32, String)>,
+    /// pages depliees (true) ou repliees (false) dans l'arborescence ; absente : repliee
+    pub(crate) tree_pages: HashMap<usize, bool>,
+    /// calques replies : (page, identifiant)
+    pub(crate) tree_layers_closed: HashSet<(usize, u32)>,
+    /// page en cours de renommage : (indice, nom saisi)
+    pub(crate) page_edit: Option<(usize, String)>,
+    pub(crate) drag: Option<DragState>,
+    pub(crate) snap: bool,
+    /// pas de l'aimantation a la grille, en pixels
+    pub(crate) snap_px: i32,
+    /// aimantation aux bords et centres de l'ecran et des autres elements (Alt : desactivee le temps du geste)
+    pub(crate) guide_snap: bool,
+    pub(crate) edit_gen: u64,
+    pub(crate) preview_gen: u64,
+    pub(crate) preview_tex: Option<egui::TextureHandle>,
+    pub(crate) base_cache: Option<(PathBuf, RgbaImage)>,
+}
+
+impl Default for EditorUi {
+    fn default() -> Self {
+        EditorUi {
+            cur: None,
+            menu: bdauthor_core::editor::MenuId::Main,
+            popup_preview: 0,
+            history: History::default(),
+            last_preview: std::time::Instant::now(),
+            render_ms: 0.0,
+            preview_sel: None,
+            preview_act: false,
+            preview_pulse: 0,
+            preview_nstep: 0,
+            anim_preview: false,
+            anim_key: (None, false, false, false),
+            anim_t0: std::time::Instant::now(),
+            sim: None,
+            sel_item: None,
+            extra_sel: Vec::new(),
+            clipboard: Vec::new(),
+            clip_from: None,
+            clip_cut: false,
+            view_zoom: 1.0,
+            view_pan: egui::Vec2::ZERO,
+            view_page: None,
+            view_panning: false,
+            paste_n: 0,
+            marquee: None,
+            active_layer: 0,
+            layer_edit: None,
+            tree_pages: HashMap::new(),
+            tree_layers_closed: HashSet::new(),
+            page_edit: None,
+            drag: None,
+            snap: true,
+            snap_px: 10,
+            guide_snap: true,
+            edit_gen: 1,
+            preview_gen: 0,
+            preview_tex: None,
+            base_cache: None,
+        }
+    }
+}
+
 impl App {
     /// Pages affichees dans l'editeur : celles du menu en cours d'edition.
-    pub(crate) fn pages(&self) -> Vec<PageInfo> { bdauthor_core::editor::list_menu_pages(&self.model, self.menu) }
+    pub(crate) fn pages(&self) -> Vec<PageInfo> { bdauthor_core::editor::list_menu_pages(&self.model, self.ed.menu) }
 
     /// Video sur laquelle l'apercu du pop-up est pose : celle du pop-up personnalise, sinon celle choisie dans les reglages.
     pub(crate) fn popup_video(&self) -> Option<usize> {
         let last = self.model.videos.len().checked_sub(1)?;
-        Some(match self.menu { MenuId::PopupOf(v) => v, _ => self.popup_preview }.min(last))
+        Some(match self.ed.menu { MenuId::PopupOf(v) => v, _ => self.ed.popup_preview }.min(last))
     }
 
     /// Change le menu edite : menu principal, modele commun du pop-up, ou pop-up d'une video.
     pub(crate) fn set_menu(&mut self, menu: MenuId) {
-        if self.menu == menu { return; }
-        self.menu = menu;
-        self.cur = None;
-        self.sel_item = None;
-        self.extra_sel.clear();
-        self.drag = None;
-        self.sim = None;
-        self.tree_pages.clear();
-        self.tree_layers_closed.clear();
-        self.edit_gen += 1;
+        if self.ed.menu == menu { return; }
+        self.ed.menu = menu;
+        self.ed.cur = None;
+        self.ed.sel_item = None;
+        self.ed.extra_sel.clear();
+        self.ed.drag = None;
+        self.ed.sim = None;
+        self.ed.tree_pages.clear();
+        self.ed.tree_layers_closed.clear();
+        self.ed.edit_gen += 1;
     }
 
     /// Choix du pop-up edite (modele commun, ou celui d'une video), et creation ou abandon d'un pop-up personnalise.
@@ -369,13 +480,13 @@ impl App {
         let n = self.model.videos.len();
         let custom: Vec<usize> = self.model.designs.popup_custom.keys().copied().filter(|v| *v < n).collect();
         let name = |s: &Self, m: MenuId| match m { MenuId::PopupOf(v) if v < n => label(s, v), _ => tr("Common to the videos").to_string() };
-        let mut go = self.menu;
-        egui::ComboBox::from_label(tr("Model")).selected_text(name(self, self.menu)).show_ui(ui, |ui| {
+        let mut go = self.ed.menu;
+        egui::ComboBox::from_label(tr("Model")).selected_text(name(self, self.ed.menu)).show_ui(ui, |ui| {
             for m in std::iter::once(MenuId::Popup).chain(custom.iter().map(|v| MenuId::PopupOf(*v))) {
                 ui.selectable_value(&mut go, m, name(self, m));
             }
         });
-        if go != self.menu { self.set_menu(go); }
+        if go != self.ed.menu { self.set_menu(go); }
         ui.horizontal_wrapped(|ui| {
             let others: Vec<usize> = (0..n).filter(|v| !custom.contains(v)).collect();
             if !others.is_empty() {
@@ -391,7 +502,7 @@ impl App {
                     self.bump();
                 }
             }
-            if let MenuId::PopupOf(v) = self.menu {
+            if let MenuId::PopupOf(v) = self.ed.menu {
                 if ui.button(tr("Back to the common model")).on_hover_text(tr("Deletes the pop-up menu of this video, which uses the common model again (Ctrl+Z to undo)")).clicked() {
                     self.model.designs.popup_custom.remove(&v);
                     self.set_menu(MenuId::Popup);
@@ -407,21 +518,21 @@ impl App {
         let n = self.model.videos.len();
         let mut changed = false;
         crate::help(ui, tr("Shown over the video being played with the remote's POP UP MENU key; the video keeps playing underneath. Chapter thumbnails show the chapters of the video being played."));
-        let common = self.menu == MenuId::Popup;
+        let common = self.ed.menu == MenuId::Popup;
         let labels: Vec<String> = (0..n).map(|v| trf!("Video {}. {}", v + 1, video_title(&self.model, v))).collect();
-        if let MenuId::PopupOf(v) = self.menu {
+        if let MenuId::PopupOf(v) = self.ed.menu {
             if let Some(l) = labels.get(v) { ui.label(trf!("Only for: {}", l)); }
         } else if n > 0 {
-            let cur = self.popup_preview.min(n - 1);
+            let cur = self.ed.popup_preview.min(n - 1);
             egui::ComboBox::from_label(tr("Preview with")).selected_text(labels[cur].clone()).show_ui(ui, |ui| {
                 for (v, l) in labels.iter().enumerate() {
-                    if ui.selectable_label(cur == v, l).clicked() && cur != v { self.popup_preview = v; self.edit_gen += 1; }
+                    if ui.selectable_label(cur == v, l).clicked() && cur != v { self.ed.popup_preview = v; self.ed.edit_gen += 1; }
                 }
             });
         }
         let first_page = info.page == 0;
         let custom: Vec<usize> = self.model.designs.popup_custom.keys().copied().collect();
-        let Some(p) = bdauthor_core::editor::popup_mut(&mut self.model.designs, self.menu) else { return };
+        let Some(p) = bdauthor_core::editor::popup_mut(&mut self.model.designs, self.ed.menu) else { return };
         ui.separator();
         ui.strong(tr("Pop-up menu"));
         let mut auto = p.timeout_s.is_some();
@@ -475,7 +586,7 @@ impl App {
 
     /// Destinations d'un bouton « Aller a » ou d'un element cliquable : (cible, libelle) ; les pages, puis les videos a lire.
     fn page_targets(&self) -> Vec<(Target, String)> {
-        let popup = self.menu.is_popup();
+        let popup = self.ed.menu.is_popup();
         let mut out: Vec<(Target, String)> = self.pages().into_iter().map(|p| (Target::Main(p.page), if popup { trf!("Pop-up page: {}", p.label(&self.model)) } else { trf!("Page: {}", p.label(&self.model)) })).collect();
         for v in 0..self.model.videos.len() {
             out.push((Target::Video(v), trf!("Play video {}. {}", v + 1, video_title(&self.model, v))));
@@ -491,7 +602,7 @@ impl App {
 
     fn current_info(&self) -> Option<PageInfo> {
         let pages = self.pages();
-        self.cur.and_then(|c| pages.iter().find(|p| p.r == c).cloned()).or_else(|| pages.first().cloned())
+        self.ed.cur.and_then(|c| pages.iter().find(|p| p.r == c).cloned()).or_else(|| pages.first().cloned())
     }
 
     /// Taille reelle des menus d'apres le projet (personnalisee, 1920x1080 ou celle de la premiere video).
@@ -503,7 +614,7 @@ impl App {
     fn menu_plane(&self) -> (u32, u32) {
         let first = self.model.videos.first().map(|v| v.file.clone()).unwrap_or_default();
         // meme regle que ffmpeg::pick_target : 1080 seulement pour une source haute definition a 25 i/s au plus
-        match self.video_sizes.get(&first) {
+        match self.media.video_sizes.get(&first) {
             Some(&(h, fps)) if h > 800 && fps < 26.0 => (1920, 1080),
             Some(_) => (1280, 720),
             None => (1920, 1080),
@@ -515,7 +626,7 @@ impl App {
     }
 
     pub(crate) fn bump(&mut self) {
-        self.edit_gen += 1;
+        self.ed.edit_gen += 1;
         self.dirty = true;
     }
 
@@ -523,8 +634,8 @@ impl App {
     pub(crate) fn request_durations(&mut self) {
         let base = self.base_dir();
         for v in &self.model.videos {
-            if !self.durations.contains_key(&v.file) && self.requested.insert(format!("P|{}", v.file)) {
-                if let Some(w) = &self.worker {
+            if !self.media.durations.contains_key(&v.file) && self.media.requested.insert(format!("P|{}", v.file)) {
+                if let Some(w) = &self.media.worker {
                     let _ = w.tx.send(Job::Probe { key: v.file.clone(), path: abs_path(&base, &v.file) });
                 }
             }
@@ -537,28 +648,28 @@ impl App {
         self.request_durations();
         // video de fond anime : sa duree puis une image
         let bgv = self.page_visual(info).1.unwrap_or_default();
-        if !bgv.is_empty() && !self.durations.contains_key(&bgv) && self.requested.insert(format!("P|{bgv}")) {
-            if let Some(w) = &self.worker {
+        if !bgv.is_empty() && !self.media.durations.contains_key(&bgv) && self.media.requested.insert(format!("P|{bgv}")) {
+            if let Some(w) = &self.media.worker {
                 let _ = w.tx.send(Job::Probe { key: bgv.clone(), path: abs_path(&base, &bgv) });
             }
         }
         let mut sources = self.slot_sources(info);
         for (file, at) in self.frame_sources(info) {
             let ms = (at * 1000.0).round() as i64;
-            if !self.frames.contains_key(&(file.clone(), ms)) && self.requested.insert(format!("F|{file}|{ms}")) {
-                if let Some(w) = &self.worker {
+            if !self.media.frames.contains_key(&(file.clone(), ms)) && self.media.requested.insert(format!("F|{file}|{ms}")) {
+                if let Some(w) = &self.media.worker {
                     let _ = w.tx.send(Job::Frame { key: file.clone(), path: abs_path(&base, &file), at });
                 }
             }
         }
-        if let Some(&d) = self.durations.get(&bgv) {
+        if let Some(&d) = self.media.durations.get(&bgv) {
             sources.push((bgv.clone(), (d / 2.0).min(1.0)));
         }
         for (file, at) in sources {
-            let Some(&dur) = self.durations.get(&file) else { continue };
+            let Some(&dur) = self.media.durations.get(&file) else { continue };
             let ms = (at * 1000.0).round() as i64;
-            if !self.thumbs.contains_key(&(file.clone(), ms)) && self.requested.insert(format!("T|{file}|{ms}")) {
-                if let Some(w) = &self.worker {
+            if !self.media.thumbs.contains_key(&(file.clone(), ms)) && self.media.requested.insert(format!("T|{file}|{ms}")) {
+                if let Some(w) = &self.media.worker {
                     let _ = w.tx.send(Job::Thumb { key: file.clone(), path: abs_path(&base, &file), at, duration: dur });
                 }
             }
@@ -573,7 +684,7 @@ impl App {
             // menu pop-up : la video d'apercu, au debut ou au chapitre de ce rang
             let Some(v) = self.popup_video() else { return d.items.iter().filter(|it| matches!(it.kind, Kind::Slot { .. })).map(|_| SlotShow::Missing).collect() };
             let ve = &self.model.videos[v];
-            let chapters = ve.chapter_list(self.durations.get(&ve.file).copied());
+            let chapters = ve.chapter_list(self.media.durations.get(&ve.file).copied());
             return d.items.iter().filter_map(|it| {
                 let Kind::Slot { chapter, label, .. } = &it.kind else { return None };
                 Some(match chapter {
@@ -599,17 +710,17 @@ impl App {
 
     fn video_thumb(&self, i: usize) -> (String, f64) {
         let v = &self.model.videos[i];
-        let at = v.thumb_s.unwrap_or_else(|| self.durations.get(&v.file).map_or(0.0, |d| (d * 0.25).min(1.0)));
+        let at = v.thumb_s.unwrap_or_else(|| self.media.durations.get(&v.file).map_or(0.0, |d| (d * 0.25).min(1.0)));
         (v.file.clone(), at)
     }
 
     /// Duree d'un fichier (video ou, si `audio`, son seul) une fois sondee ; demande le sondage sinon.
     pub(crate) fn media_duration(&mut self, file: &str, audio: bool) -> Option<f64> {
         if file.is_empty() { return None; }
-        if let Some(&d) = self.durations.get(file) { return Some(d); }
-        if self.requested.insert(format!("P|{file}")) {
+        if let Some(&d) = self.media.durations.get(file) { return Some(d); }
+        if self.media.requested.insert(format!("P|{file}")) {
             let path = abs_path(&self.base_dir(), file);
-            if let Some(w) = &self.worker {
+            if let Some(w) = &self.media.worker {
                 let key = file.to_string();
                 let _ = w.tx.send(if audio { Job::ProbeAudio { key, path } } else { Job::Probe { key, path } });
             }
@@ -649,9 +760,9 @@ impl App {
 
     /// Image (1 s) d'une video de fond pour l'apercu, si elle est deja extraite.
     fn video_frame(&self, f: &String) -> Option<std::sync::Arc<RgbaImage>> {
-        let d = *self.durations.get(f)?;
+        let d = *self.media.durations.get(f)?;
         let ms = ((d / 2.0).min(1.0) * 1000.0).round() as i64;
-        self.thumbs.get(&(f.clone(), ms)).cloned()
+        self.media.thumbs.get(&(f.clone(), ms)).cloned()
     }
 
     /// Images de video (widget « Image de la video ») de la page : (fichier, instant).
@@ -684,7 +795,7 @@ impl App {
             };
             let (file, at) = src.unwrap_or((String::new(), 0.0));
             let ms = (at * 1000.0).round() as i64;
-            let thumb = self.thumbs.get(&(file.clone(), ms)).cloned();
+            let thumb = self.media.thumbs.get(&(file.clone(), ms)).cloned();
             let key = if thumb.is_some() {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -708,7 +819,7 @@ impl App {
             path.clear();
             let Some(file) = f.video.and_then(|v| self.model.videos.get(v)).map(|v| v.file.clone()) else { continue };
             let ms = (f.at * 1000.0).round() as i64;
-            let Some(img) = self.frames.get(&(file.clone(), ms)) else { continue };
+            let Some(img) = self.media.frames.get(&(file.clone(), ms)) else { continue };
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let crop = f.crop.map(|c| c.map(|v| (v * 1e4).round() as i64));
@@ -723,8 +834,8 @@ impl App {
         }
         // calques masques (hors simulation) : leurs elements et vignettes sont retires de l'apercu
         let mut slots = slots;
-        let mut sel_shift: Option<usize> = self.sel_item;
-        if self.sim.is_none() && design.layers.iter().any(|l| l.hidden) {
+        let mut sel_shift: Option<usize> = self.ed.sel_item;
+        if self.ed.sim.is_none() && design.layers.iter().any(|l| l.hidden) {
             let hidden: Vec<bool> = (0..design.items.len()).map(|i| design.item_hidden(i)).collect();
             let mut slot_k = 0;
             let mut kept_slots = Vec::new();
@@ -748,15 +859,15 @@ impl App {
             None
         } else {
             let path = abs_path(&base_dir, vis_image.as_deref().unwrap_or(""));
-            if self.base_cache.as_ref().map_or(true, |(p, _)| *p != path) {
-                self.base_cache = renderer.cached_image(&path).ok().map(|im| (path.clone(), cover_resize(&im, PREVIEW.0, PREVIEW.1)));
+            if self.ed.base_cache.as_ref().map_or(true, |(p, _)| *p != path) {
+                self.ed.base_cache = renderer.cached_image(&path).ok().map(|im| (path.clone(), cover_resize(&im, PREVIEW.0, PREVIEW.1)));
             }
-            self.base_cache.as_ref().map(|(_, i)| i.clone())
+            self.ed.base_cache.as_ref().map(|(_, i)| i.clone())
         };
-        let sel = if info.design(&self.model.designs).is_some() || self.sim.is_some() { sel_shift } else { None };
+        let sel = if info.design(&self.model.designs).is_some() || self.ed.sim.is_some() { sel_shift } else { None };
         // image courante de l'animation du bouton selectionne
-        if self.preview_pulse > 0 {
-            let i = self.preview_pulse - 1;
+        if self.ed.preview_pulse > 0 {
+            let i = self.ed.preview_pulse - 1;
             if let Some(it) = sel.and_then(|s| design.items.get_mut(s)) {
                 if it.look.skin.anim_frames() > 0 && !matches!(it.kind, Kind::Slot { .. }) {
                     let f = it.look.skin.sel_frames[i % it.look.skin.sel_frames.len()].clone();
@@ -768,8 +879,8 @@ impl App {
             }
         }
         // etat normal anime des autres elements : image courante
-        if self.preview_nstep > 0 {
-            let k = self.preview_nstep - 1;
+        if self.ed.preview_nstep > 0 {
+            let k = self.ed.preview_nstep - 1;
             for (idx, it) in design.items.iter_mut().enumerate() {
                 if Some(idx) == sel || matches!(it.kind, Kind::Slot { .. }) { continue; }
                 let sk = &mut it.look.skin;
@@ -783,12 +894,12 @@ impl App {
         }
         let act = self.sim_pressed();
         let img = renderer.render_page_preview(&design, info.page, info.pages, &slots, base.as_ref(), PREVIEW, &base_dir, &self.model.designs.style, sel, act);
-        self.preview_sel = self.sel_item;
-        self.preview_act = act;
+        self.ed.preview_sel = self.ed.sel_item;
+        self.ed.preview_act = act;
         let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
-        match &mut self.preview_tex {
+        match &mut self.ed.preview_tex {
             Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-            None => self.preview_tex = Some(ctx.load_texture("apercu", ci, egui::TextureOptions::LINEAR)),
+            None => self.ed.preview_tex = Some(ctx.load_texture("apercu", ci, egui::TextureOptions::LINEAR)),
         }
     }
 
@@ -798,13 +909,13 @@ impl App {
     pub(crate) fn create_starter_pages(&mut self) -> bool {
         let waiting: Vec<String> = self.model.videos.iter().filter(|v| v.chapters.is_empty() && v.auto_s.is_some()).map(|v| v.file.clone()).collect();
         for f in &waiting { let _ = self.media_duration(f, false); }
-        match bdauthor_core::editor::ensure_pages(&mut self.model, &self.durations) {
+        match bdauthor_core::editor::ensure_pages(&mut self.model, &self.media.durations) {
             Ok(true) => {
-                self.history.reset(&self.model.designs);
-                self.cur = None;
-                self.sel_item = None;
+                self.ed.history.reset(&self.model.designs);
+                self.ed.cur = None;
+                self.ed.sel_item = None;
                 self.dirty = true;
-                self.edit_gen += 1;
+                self.ed.edit_gen += 1;
                 self.notice = trf!("Starter pages created: {} page(s), all editable.", self.model.designs.free.len());
                 true
             }
@@ -825,19 +936,19 @@ impl App {
     /// premier plan.
     fn target_layer(&self, info: &PageInfo) -> u32 {
         let Some(d) = info.design(&self.model.designs) else { return 0 };
-        if d.layers.iter().any(|l| l.id == self.active_layer) { return self.active_layer; }
-        if let Some(it) = self.sel_item.and_then(|s| d.items.get(s)) { if d.layers.iter().any(|l| l.id == it.layer) { return it.layer; } }
+        if d.layers.iter().any(|l| l.id == self.ed.active_layer) { return self.ed.active_layer; }
+        if let Some(it) = self.ed.sel_item.and_then(|s| d.items.get(s)) { if d.layers.iter().any(|l| l.id == it.layer) { return it.layer; } }
         d.layers.last().map_or(0, |l| l.id)
     }
 
     // ------------------------------------------------------------------ annuler / refaire
     /// Enregistre les changements de l'image precedente et traite Ctrl+Z / Ctrl+Y.
     pub(crate) fn history_step(&mut self, ctx: &egui::Context) {
-        if self.drag.is_none() {
+        if self.ed.drag.is_none() {
             let ms = self.t0.elapsed().as_millis() as u64;
-            self.history.observe(&self.model.designs, ms);
+            self.ed.history.observe(&self.model.designs, ms);
         }
-        if self.mode != crate::Mode::MiseEnPage || self.running() || self.drag.is_some() || ctx.wants_keyboard_input() {
+        if self.mode != crate::Mode::MiseEnPage || self.running() || self.ed.drag.is_some() || ctx.wants_keyboard_input() {
             return;
         }
         match crate::shortcuts::undo_redo(ctx) {
@@ -849,7 +960,7 @@ impl App {
         if copy || cut {
             self.copy_selection(cut);
             // egui-winit ne transmet « coller » que si le presse-papiers systeme contient du texte : on y depose un marqueur
-            if !self.clipboard.is_empty() { ctx.copy_text(CLIP_MARK.to_string()); }
+            if !self.ed.clipboard.is_empty() { ctx.copy_text(CLIP_MARK.to_string()); }
         }
         if paste { self.paste_clipboard(); }
     }
@@ -857,23 +968,23 @@ impl App {
     /// Copie (ou coupe) les widgets selectionnes dans le presse-papiers de l'application.
     fn copy_selection(&mut self, cut: bool) {
         let Some(info) = self.current_info() else { return };
-        let mut idx: Vec<usize> = self.extra_sel.clone();
-        idx.extend(self.sel_item);
+        let mut idx: Vec<usize> = self.ed.extra_sel.clone();
+        idx.extend(self.ed.sel_item);
         idx.sort_unstable();
         idx.dedup();
         let Some(d) = info.design_mut(&mut self.model.designs) else { return };
         idx.retain(|&i| i < d.items.len() && !d.item_hidden(i) && !d.item_locked(i));
         if idx.is_empty() { return; }
-        self.clipboard = idx.iter().map(|&i| d.items[i].clone()).collect();
-        self.clip_from = Some(info.r);
-        self.clip_cut = cut;
-        self.paste_n = 0;
+        self.ed.clipboard = idx.iter().map(|&i| d.items[i].clone()).collect();
+        self.ed.clip_from = Some(info.r);
+        self.ed.clip_cut = cut;
+        self.ed.paste_n = 0;
         let n = idx.len();
         if cut {
             for &i in idx.iter().rev() { d.items.remove(i); }
             d.prune_nav();
-            self.sel_item = None;
-            self.extra_sel.clear();
+            self.ed.sel_item = None;
+            self.ed.extra_sel.clear();
             self.bump();
         }
         let (verb, pl) = (if cut { tr("cut") } else { tr("copied") }, if n > 1 { "s" } else { "" });
@@ -882,12 +993,12 @@ impl App {
 
     /// Colle les widgets du presse-papiers dans la page affichee (decales si c'est la page d'origine).
     fn paste_clipboard(&mut self) {
-        if self.clipboard.is_empty() { return; }
+        if self.ed.clipboard.is_empty() { return; }
         let Some(info) = self.current_info() else { return };
         let layer = self.target_layer(&info);
-        self.paste_n += 1;
-        let off = if self.clip_from == Some(info.r) { 30 * self.paste_n } else { 0 };
-        let items = self.clipboard.clone();
+        self.ed.paste_n += 1;
+        let off = if self.ed.clip_from == Some(info.r) { 30 * self.ed.paste_n } else { 0 };
+        let items = self.ed.clipboard.clone();
         let Some(d) = info.design_mut(&mut self.model.designs) else { return };
         let mut added = Vec::new();
         // zone vide la plus proche pour l'ensemble des widgets colles ; a defaut, decalage progressif
@@ -905,56 +1016,56 @@ impl App {
                 if info.menu.is_popup() && video.is_some() { *video = None; *start = None; *chapter = None; *link = None; }
                 if !info.menu.is_popup() && video.is_none() { *chapter = None; }
             }
-            if !self.clip_cut { it.name = copy_name(d, &it); }
+            if !self.ed.clip_cut { it.name = copy_name(d, &it); }
             it.x = (it.x + sdx).clamp(0, (1920 - it.w).max(0));
             it.y = (it.y + sdy).clamp(0, (1080 - it.h).max(0));
             added.push(insert_item(d, it, layer));
         }
         // insert_item range chaque widget a la fin de son calque : les rangs precedents peuvent avoir bouge si le calque est le meme
         // (insertions successives en fin de calque : rangs croissants, aucun decalage des precedents)
-        self.sel_item = added.pop();
-        self.extra_sel = added;
+        self.ed.sel_item = added.pop();
+        self.ed.extra_sel = added;
         self.bump();
         self.notice = tr("Widgets pasted.").to_string();
     }
 
     pub(crate) fn undo_action(&mut self) {
-        if self.history.undo(&mut self.model.designs) {
+        if self.ed.history.undo(&mut self.model.designs) {
             self.after_history();
         }
     }
 
     pub(crate) fn redo_action(&mut self) {
-        if self.history.redo(&mut self.model.designs) {
+        if self.ed.history.redo(&mut self.model.designs) {
             self.after_history();
         }
     }
 
     fn after_history(&mut self) {
         // le pop-up personnalise edite n'existe plus (sa creation vient d'etre annulee) : retour au modele commun
-        if !self.menu.exists(&self.model.designs) { self.set_menu(MenuId::Popup); }
+        if !self.ed.menu.exists(&self.model.designs) { self.set_menu(MenuId::Popup); }
         // la selection (multiple comprise) est conservee tant que ses elements existent encore dans la page affichee
         let n = self.current_info().and_then(|info| info.design(&self.model.designs).map(|d| d.items.len())).unwrap_or(0);
-        self.sel_item = self.sel_item.filter(|&s| s < n);
-        self.extra_sel.retain(|&e| e < n);
-        if self.sel_item.is_none() { self.sel_item = self.extra_sel.pop(); }
-        self.drag = None;
-        self.marquee = None;
+        self.ed.sel_item = self.ed.sel_item.filter(|&s| s < n);
+        self.ed.extra_sel.retain(|&e| e < n);
+        if self.ed.sel_item.is_none() { self.ed.sel_item = self.ed.extra_sel.pop(); }
+        self.ed.drag = None;
+        self.ed.marquee = None;
         self.bump();
     }
 
     // ------------------------------------------------------------------ thread de travail
     pub(crate) fn poll_worker(&mut self) {
         let mut evs = Vec::new();
-        if let Some(w) = &self.worker {
+        if let Some(w) = &self.media.worker {
             while let Ok(e) = w.rx.try_recv() { evs.push(e); }
         }
         for e in evs {
             match e {
-                Event::Duration(k, d, h, f) => { self.video_sizes.insert(k.clone(), (h, f)); self.durations.insert(k, d); self.edit_gen += 1; }
-                Event::Thumb(k, ms, im) => { self.thumbs.insert((k, ms), std::sync::Arc::new(im)); self.edit_gen += 1; }
-                Event::Frame(k, ms, im) => { self.frames.insert((k, ms), std::sync::Arc::new(im)); self.edit_gen += 1; }
-                Event::ProbeFailed(k, m) => { self.probe_failed.insert(k); self.notice = m; self.edit_gen += 1; }
+                Event::Duration(k, d, h, f) => { self.media.video_sizes.insert(k.clone(), (h, f)); self.media.durations.insert(k, d); self.ed.edit_gen += 1; }
+                Event::Thumb(k, ms, im) => { self.media.thumbs.insert((k, ms), std::sync::Arc::new(im)); self.ed.edit_gen += 1; }
+                Event::Frame(k, ms, im) => { self.media.frames.insert((k, ms), std::sync::Arc::new(im)); self.ed.edit_gen += 1; }
+                Event::ProbeFailed(k, m) => { self.media.probe_failed.insert(k); self.notice = m; self.ed.edit_gen += 1; }
                 Event::Error(m) => self.notice = m,
             }
         }

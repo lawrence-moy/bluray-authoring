@@ -33,9 +33,9 @@ impl App {
                         }
                         // les boutons gardent leur place : le nom est raccourci pour tenir dans la largeur du panneau
                         let max_chars = ((ui.available_width() - 66.0).max(60.0) / 7.0) as usize;
-                        let full = match self.durations.get(&v.file) {
+                        let full = match self.media.durations.get(&v.file) {
                             Some(d) => format!("{:>2}. {} ({})", i + 1, label, duration_text(*d)),
-                            None if self.probe_failed.contains(&v.file) => trf!("{}. {} (unknown)", format!("{:>2}", i + 1), label),
+                            None if self.media.probe_failed.contains(&v.file) => trf!("{}. {} (unknown)", format!("{:>2}", i + 1), label),
                             None => format!("{:>2}. {}", i + 1, label),
                         };
                         let shown = if full.chars().count() > max_chars { format!("{}…", full.chars().take(max_chars.saturating_sub(1)).collect::<String>()) } else { full.clone() };
@@ -51,7 +51,7 @@ impl App {
                     rows.push(r.rect);
                 }
             });
-            if let Some(i) = ask { self.confirm_remove = Some(i); }
+            if let Some(i) = ask { self.win.confirm_remove = Some(i); }
             if let Some(f) = reload { self.forget_video(&f); }
             // glisser-deposer (meme mecanique que la liste des pages) : une ligne bleue montre la place d'arrivee
             let area = list.inner_rect;
@@ -76,26 +76,26 @@ impl App {
 
     /// Oublie tout ce qui a ete lu dans le fichier `f` : il sera sonde a nouveau.
     fn forget_video(&mut self, f: &str) {
-        self.durations.remove(f);
-        self.probe_failed.remove(f);
-        self.video_sizes.remove(f);
-        self.sub_probes.remove(f);
-        self.audio_probes.remove(f);
-        self.thumbs.retain(|(k, _), _| k != f);
-        self.frames.retain(|(k, _), _| k != f);
+        self.media.durations.remove(f);
+        self.media.probe_failed.remove(f);
+        self.media.video_sizes.remove(f);
+        self.media.sub_probes.remove(f);
+        self.media.audio_probes.remove(f);
+        self.media.thumbs.retain(|(k, _), _| k != f);
+        self.media.frames.retain(|(k, _), _| k != f);
         let pp = format!("P|{f}");
         let tp = format!("T|{f}|");
         let fp = format!("F|{f}|");
-        self.requested.retain(|k| *k != pp && !k.starts_with(&tp) && !k.starts_with(&fp));
-        self.edit_gen += 1;
+        self.media.requested.retain(|k| *k != pp && !k.starts_with(&tp) && !k.starts_with(&fp));
+        self.ed.edit_gen += 1;
     }
 
     /// Confirmation avant de retirer une video ; retourne son rang si le retrait est confirme.
     fn confirm_remove_window(&mut self, ctx: &egui::Context) -> Option<usize> {
-        let i = self.confirm_remove?;
+        let i = self.win.confirm_remove?;
         let mut removed = None;
         match self.model.videos.get(i) {
-            None => self.confirm_remove = None,
+            None => self.win.confirm_remove = None,
             Some(v) => {
                 let name = if v.title.is_empty() { Path::new(&v.file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { v.title.clone() };
                 let (n_ch, n_sub, n_aud) = (v.chapters.len(), v.subs.len(), v.audio.len());
@@ -114,8 +114,8 @@ impl App {
                 });
                 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { answer = Some(false); }
                 match answer {
-                    Some(true) => { removed = Some(i); self.confirm_remove = None; }
-                    Some(false) => self.confirm_remove = None,
+                    Some(true) => { removed = Some(i); self.win.confirm_remove = None; }
+                    Some(false) => self.win.confirm_remove = None,
                     None => {}
                 }
             }
@@ -151,9 +151,9 @@ impl App {
                     // vignettes liees a chaque chapitre de la video selectionnee : (identifiant, nombre)
                     let chapter_uses: Vec<(u32, usize)> = self.sel.and_then(|i| self.model.videos.get(i).map(|v| v.chapters.iter().map(|c| (c.id, self.model.designs.chapter_uses(i, c.id))).collect::<Vec<_>>())).unwrap_or_default();
                     // duree de la video selectionnee (si connue) : borne des instants de chapitre et de vignette
-                    let max_t: f64 = self.sel.and_then(|i| self.model.videos.get(i)).and_then(|v| self.durations.get(&v.file).copied()).filter(|d| *d > 0.0).unwrap_or(1.0e6);
+                    let max_t: f64 = self.sel.and_then(|i| self.model.videos.get(i)).and_then(|v| self.media.durations.get(&v.file).copied()).filter(|d| *d > 0.0).unwrap_or(1.0e6);
                     // cadence de la video selectionnee (25 i/s tant qu'elle n'est pas connue) : timecode hh:mm:ss:ii des chapitres
-                    let fps: f64 = self.sel.and_then(|i| self.model.videos.get(i)).and_then(|v| self.video_sizes.get(&v.file)).map(|x| x.1).filter(|f| *f >= 1.0).unwrap_or(bdauthor_core::timecode::DEFAULT_FPS);
+                    let fps: f64 = self.sel.and_then(|i| self.model.videos.get(i)).and_then(|v| self.media.video_sizes.get(&v.file)).map(|x| x.1).filter(|f| *f >= 1.0).unwrap_or(bdauthor_core::timecode::DEFAULT_FPS);
                     if let Some(v) = self.sel.and_then(|i| self.model.videos.get_mut(i)) {
                         ui.heading(tr("Selected video"));
                         ui.label(egui::RichText::new(&v.file).weak());
@@ -169,11 +169,11 @@ impl App {
                                 changed = true;
                             }
                             if let Some(t) = v.thumb_s { ui.label(egui::RichText::new(format!("{} ({:.1} s)", duration_text(t), t)).weak()); }
-                            if ui.button(tr("Choose the image…")).on_hover_text(tr("Opens a window with the video, playback and a timeline, to choose the moment of the thumbnail")).clicked() { self.thumb_request = self.sel; }
+                            if ui.button(tr("Choose the image…")).on_hover_text(tr("Opens a window with the video, playback and a timeline, to choose the moment of the thumbnail")).clicked() { self.win.thumb_request = self.sel; }
                         });
                         ui.separator();
                         let mut want_listen = None;
-                        changed |= audio_ui::panel(ui, v, &mut self.model.languages, &mut self.audio_probes, &sub_base, &mut want_listen);
+                        changed |= audio_ui::panel(ui, v, &mut self.model.languages, &mut self.media.audio_probes, &sub_base, &mut want_listen);
                         if let (Some(k), Some(vi)) = (want_listen, self.sel) {
                             let abs_of = |f: &str| if Path::new(f).is_absolute() { PathBuf::from(f) } else { sub_base.join(f) };
                             if let Some(t) = v.audio.get(k) {
@@ -188,26 +188,26 @@ impl App {
                                     let d = if cfg.normalize == Some(true) { tr("normalization").to_string() } else { format!("{:+.1} dB", cfg.gain_db) };
                                     (cfg.clone(), d)
                                 });
-                                self.audio_preview = Some(audio_ui::AudioPreview::new(vi, k, format!("{} — {}", k + 1, what), &file, stream, level));
+                                self.win.audio_preview = Some(audio_ui::AudioPreview::new(vi, k, format!("{} — {}", k + 1, what), &file, stream, level));
                             }
                         }
                         ui.separator();
                         let mut want_preview = None;
                         // cadence de la video (sondee) : sert de cadence par defaut aux sous-titres a temps en images
-                        let auto_fps = self.video_sizes.get(&v.file).and_then(|x| bdauthor_core::subtitle::plausible_fps(x.1));
+                        let auto_fps = self.media.video_sizes.get(&v.file).and_then(|x| bdauthor_core::subtitle::plausible_fps(x.1));
                         let subs_before: Vec<_> = v.subs.iter().map(|t| t.source.clone()).collect();
-                        changed |= subs_ui::panel(ui, v, &mut self.model.languages, &mut self.sub_probes, &sub_base, &mut want_preview, auto_fps);
+                        changed |= subs_ui::panel(ui, v, &mut self.model.languages, &mut self.media.sub_probes, &sub_base, &mut want_preview, auto_fps);
                         // une piste retiree ou deplacee change les rangs : la fenetre d'apercu (ouverte sur un rang) est fermee
                         if !v.subs.iter().map(|t| &t.source).zip(&subs_before).all(|(a, b)| a == b) || v.subs.len() < subs_before.len() {
-                            if self.sub_preview.as_ref().map_or(false, |p| Some(p.video) == self.sel) { self.sub_preview = None; }
+                            if self.win.sub_preview.as_ref().map_or(false, |p| Some(p.video) == self.sel) { self.win.sub_preview = None; }
                         }
                         if let (Some(k), Some(vi)) = (want_preview, self.sel) {
                             let file = if Path::new(&v.file).is_absolute() { PathBuf::from(&v.file) } else { sub_base.join(&v.file) };
-                            if let Some(t) = v.subs.get(k) { self.sub_preview = Some(subs_ui::SubPreview::new(vi, k, t, &file, &sub_base, auto_fps)); }
+                            if let Some(t) = v.subs.get(k) { self.win.sub_preview = Some(subs_ui::SubPreview::new(vi, k, t, &file, &sub_base, auto_fps)); }
                         }
                         ui.separator();
                         changed |= chapters_list(ui, v, &chapter_uses, max_t, fps);
-                        if ui.button(tr("Chapter editor…")).on_hover_text(tr("Opens a window with the video image by image, playback and a timeline, to place the chapters and choose the thumbnail images.")).clicked() { self.chapter_request = self.sel; }
+                        if ui.button(tr("Chapter editor…")).on_hover_text(tr("Opens a window with the video image by image, playback and a timeline, to place the chapters and choose the thumbnail images.")).clicked() { self.win.chapter_request = self.sel; }
                         ui.separator();
                     } else {
                         ui.label(tr("Add videos then select one to set its title, thumbnail and chapters."));

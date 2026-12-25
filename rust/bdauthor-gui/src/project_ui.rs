@@ -14,7 +14,7 @@ impl App {
         let mut pick_iso = false;
         let (bgv, mus) = (self.model.bg_video.clone(), self.model.music.clone());
         let bg_note = self.bg_note(&bgv, &mus);
-        let tab = &mut self.project_tab;
+        let tab = &mut self.win.project_tab;
         let m = &mut self.model;
         os_window(ctx, "projet", tr("Project"), [720.0, 600.0], &mut open, &mut |ui| {
             ui.horizontal(|ui| {
@@ -73,7 +73,7 @@ impl App {
         // style : l'apercu de la mise en page est redessine
         if style_changed { self.bump(); }
         if changed { self.dirty = true; }
-        self.show_project = open;
+        self.win.show_project = open;
     }
 }
 

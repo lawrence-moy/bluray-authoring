@@ -16,15 +16,15 @@ fn sev_icon(s: Severity) -> &'static str { match s { Severity::Error => "✖", S
 impl App {
     /// Analyse du projet en cours (rapide : refaite a chaque image de la fenetre).
     pub(crate) fn coherence_report(&self) -> Report {
-        check(&self.model, &|v| self.model.videos.get(v).and_then(|ve| self.durations.get(&ve.file).copied()))
+        check(&self.model, &|v| self.model.videos.get(v).and_then(|ve| self.media.durations.get(&ve.file).copied()))
     }
 
     fn coherence_open(&mut self, menu: MenuId, page: usize, item: Option<usize>) {
         self.mode = Mode::MiseEnPage;
         self.set_menu(menu);
-        self.cur = Some(PageRef(page));
-        self.sel_item = item;
-        self.extra_sel.clear();
+        self.ed.cur = Some(PageRef(page));
+        self.ed.sel_item = item;
+        self.ed.extra_sel.clear();
     }
 
     /// Montre ce que vise un constat.
@@ -40,7 +40,7 @@ impl App {
     }
 
     pub(crate) fn coherence_window(&mut self, ctx: &egui::Context) {
-        if !self.show_coherence { return; }
+        if !self.win.show_coherence { return; }
         let mut open = true;
         let r = self.coherence_report();
         let mut go: Option<Place> = None;
@@ -50,9 +50,9 @@ impl App {
                 for (s, label) in [(Severity::Error, tr("Errors")), (Severity::Warning, tr("Warnings")), (Severity::Info, tr("Information"))] {
                     let n = r.count(s);
                     let txt = RichText::new(format!("{} {n} {label}", sev_icon(s))).strong().color(if n > 0 { sev_color(s) } else { GREY });
-                    let on = self.coherence_filter == Some(s);
+                    let on = self.win.coherence_filter == Some(s);
                     if ui.selectable_label(on, txt).on_hover_text(tr("Show only these findings (click again: show all)")).clicked() {
-                        self.coherence_filter = if on { None } else { Some(s) };
+                        self.win.coherence_filter = if on { None } else { Some(s) };
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -61,7 +61,7 @@ impl App {
             });
             ui.separator();
             // constats
-            let shown: Vec<(usize, &bdauthor_core::coherence::Finding)> = r.findings.iter().enumerate().filter(|(_, f)| self.coherence_filter.map_or(true, |s| f.severity == s)).collect();
+            let shown: Vec<(usize, &bdauthor_core::coherence::Finding)> = r.findings.iter().enumerate().filter(|(_, f)| self.win.coherence_filter.map_or(true, |s| f.severity == s)).collect();
             let list_h = (ui.available_height() * 0.6).max(120.0);
             egui::ScrollArea::vertical().id_salt("constats").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                 if r.findings.is_empty() {
@@ -71,7 +71,7 @@ impl App {
                     ui.label(RichText::new(tr("Nothing in this category.")).weak());
                 }
                 for (k, f) in shown {
-                    let sel = self.coherence_sel == Some(k);
+                    let sel = self.win.coherence_sel == Some(k);
                     let where_ = match f.place {
                         Place::Page(menu, p) => page_name(&self.model, menu, p),
                         Place::Item(menu, p, i) => trf!("{} · item {}", page_name(&self.model, menu, p), i + 1),
@@ -90,7 +90,7 @@ impl App {
                         ui.painter().rect_stroke(resp.rect.expand(2.0), 4.0, egui::Stroke::new(1.0_f32, c));
                     }
                     if resp.on_hover_text(tr("Click: show it in the editor")).clicked() {
-                        self.coherence_sel = Some(k);
+                        self.win.coherence_sel = Some(k);
                         go = Some(f.place);
                     }
                     ui.separator();
@@ -125,7 +125,7 @@ impl App {
             }
         });
         if let Some(p) = go { self.coherence_go(p); }
-        if !open { self.show_coherence = false; }
+        if !open { self.win.show_coherence = false; }
     }
 }
 

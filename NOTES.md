@@ -76,7 +76,8 @@ Pas de grande réécriture : avancer par étapes, dans cet ordre.
      lues dans le projet avant de le modifier, `Picks` = demandes traitées après (sélecteurs de fichiers). `tree` : arborescence.
    - [x] Éditeur de jaquette (`cover_ui`) : `sheet` (feuille et gestes ; `SheetView` : mm ↔ écran), `item` (une fonction par type
      d'élément), `layers` (liste des calques, actions appliquées après le dessin).
-   - [ ] `App` (une centaine de champs) : sous-structures éditeur, jaquette, construction.
+   - [x] `App` : 121 champs → 14 et 5 sous-structures, chacune dans son module avec ses valeurs par défaut : `ed` (éditeur de
+     menus), `cover` (jaquette), `build` (construction), `media` (lu dans les fichiers), `win` (fenêtres).
    - [x] Éditeurs de menus et de jaquette : historique (`history.rs`), aimantation et alignement (`arrange.rs`, pixels ou mm) et
      raccourcis (`shortcuts.rs`) communs. Calques : modèles volontairement distincts (identifiants / rangs, enregistrés dans les
      projets) ; les opérations de la jaquette sont passées dans `cover.rs`, testées.

@@ -1,10 +1,70 @@
 //! Petites fenetres de l'application : fermeture, a propos, recuperation, et ouverture des fenetres de travail (sous-titres, audio,
 //! chapitres, image de la video), dont le contenu est dans leur propre module.
 use crate::i18n::{tr, trf};
-use crate::{age_text, chapters_ui, clean, frame_ui, subs_ui, App, Config};
+use crate::{age_text, audio_ui, chapters_ui, clean, frame_ui, subs_ui, App, Config};
 use eframe::egui;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+
+/// Fenetres ouvertes, et demandes en attente de leur ouverture.
+pub(crate) struct Windows {
+    pub(crate) show_config: bool,
+    /// onglet des reglages (0 : general, 1 : editeur de page)
+    pub(crate) config_tab: u8,
+    /// fenetre « Projet » (onglets General, Style des boutons, Langues)
+    pub(crate) show_project: bool,
+    /// onglet affiche de la fenetre Projet : 0 General, 1 Style des boutons, 2 Langues
+    pub(crate) project_tab: u8,
+    pub(crate) show_about: bool,
+    pub(crate) show_shortcuts: bool,
+    /// fenetre « Verifier les menus » : ouverte, filtre de gravite, constat choisi
+    pub(crate) show_coherence: bool,
+    pub(crate) coherence_filter: Option<bdauthor_core::coherence::Severity>,
+    pub(crate) coherence_sel: Option<usize>,
+    /// video dont le retrait attend la confirmation de l'utilisateur
+    pub(crate) confirm_remove: Option<usize>,
+    /// fenetre « Quitter sans enregistrer ? » ; `quit_ok` : la fermeture est confirmee
+    pub(crate) confirm_quit: bool,
+    pub(crate) quit_ok: bool,
+    /// fenetre d'apercu du rendu d'une piste de sous-titres
+    pub(crate) sub_preview: Option<subs_ui::SubPreview>,
+    /// fenetre d'ecoute d'une piste audio
+    pub(crate) audio_preview: Option<audio_ui::AudioPreview>,
+    /// editeur de chapitres ouvert (une video a la fois) et demande d'ouverture (rang de la video)
+    pub(crate) chapter_editor: Option<chapters_ui::ChapterEditor>,
+    pub(crate) chapter_request: Option<usize>,
+    /// selecteur d'image d'un widget « Image de la video » : (page, element)
+    pub(crate) frame_picker: Option<frame_ui::FramePicker>,
+    pub(crate) frame_request: Option<(usize, usize, bdauthor_core::editor::MenuId)>,
+    /// video dont on choisit la vignette alternative (meme fenetre que le selecteur d'image)
+    pub(crate) thumb_request: Option<usize>,
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Windows {
+            show_config: false,
+            config_tab: 0,
+            show_project: false,
+            project_tab: 0,
+            show_about: false,
+            show_shortcuts: false,
+            show_coherence: false,
+            coherence_filter: None,
+            coherence_sel: None,
+            confirm_remove: None,
+            confirm_quit: false,
+            quit_ok: false,
+            sub_preview: None,
+            audio_preview: None,
+            chapter_editor: None,
+            chapter_request: None,
+            frame_picker: None,
+            frame_request: None,
+            thumb_request: None,
+        }
+    }
+}
 
 impl App {
     /// Fenetre « Quitter bdauthor ? » : projet non enregistre ou construction en cours.
@@ -22,9 +82,9 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { choice = Some(0); }
         match choice {
-            Some(2) => { if self.save(false) { self.quit_ok = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); } self.confirm_quit = false; }
-            Some(1) => { self.cancel.store(true, Ordering::Relaxed); self.quit_ok = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); self.confirm_quit = false; }
-            Some(_) => self.confirm_quit = false,
+            Some(2) => { if self.save(false) { self.win.quit_ok = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); } self.win.confirm_quit = false; }
+            Some(1) => { self.build.cancel.store(true, Ordering::Relaxed); self.win.quit_ok = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); self.win.confirm_quit = false; }
+            Some(_) => self.win.confirm_quit = false,
             None => {}
         }
     }
@@ -43,9 +103,9 @@ impl App {
             if let Some(p) = Config::path() { ui.label(egui::RichText::new(trf!("Settings: {}", p.display())).small().weak()); }
             if let Some(d) = crate::i18n::user_dir() { ui.label(egui::RichText::new(trf!("Additional languages: {}", d.display())).small().weak()); }
             ui.add_space(6.0);
-            if ui.button(tr("Close")).clicked() { self.show_about = false; }
+            if ui.button(tr("Close")).clicked() { self.win.show_about = false; }
         });
-        if !open { self.show_about = false; }
+        if !open { self.win.show_about = false; }
     }
 
     /// Propose de restaurer une sauvegarde automatique plus recente que le projet.
@@ -68,44 +128,44 @@ impl App {
 
     /// Fenetres de travail ouvertes depuis les panneaux : apercus de sous-titres et audio, chapitres, choix d'une image.
     pub(crate) fn tool_windows(&mut self, ctx: &egui::Context) {
-        if let (Some(pv), Ok(r)) = (self.sub_preview.as_mut(), &self.renderer) {
+        if let (Some(pv), Ok(r)) = (self.win.sub_preview.as_mut(), &self.renderer) {
             let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
             let (ch, keep) = match self.model.videos.get_mut(pv.video) {
                 Some(v) => subs_ui::preview_window(ctx, pv, v, r, &base),
                 None => (false, false),
             };
             if ch { self.dirty = true; }
-            if !keep { self.sub_preview = None; }
+            if !keep { self.win.sub_preview = None; }
         }
-        if let Some(pv) = self.audio_preview.as_mut() {
-            if !pv.window(ctx) { self.audio_preview = None; }
+        if let Some(pv) = self.win.audio_preview.as_mut() {
+            if !pv.window(ctx) { self.win.audio_preview = None; }
         }
-        if let Some(vi) = self.chapter_request.take() {
+        if let Some(vi) = self.win.chapter_request.take() {
             let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-            self.chapter_editor = chapters_ui::ChapterEditor::new(&self.model, vi, &base);
+            self.win.chapter_editor = chapters_ui::ChapterEditor::new(&self.model, vi, &base);
         }
-        let res = self.chapter_editor.as_mut().map(|ed| chapters_ui::window(ctx, ed, &mut self.model));
+        let res = self.win.chapter_editor.as_mut().map(|ed| chapters_ui::window(ctx, ed, &mut self.model));
         if let Some((ch, keep)) = res {
             if ch { self.dirty = true; self.bump(); }
-            if !keep { self.chapter_editor = None; }
+            if !keep { self.win.chapter_editor = None; }
         }
-        if let Some((page, item, menu)) = self.frame_request.take() {
+        if let Some((page, item, menu)) = self.win.frame_request.take() {
             let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-            self.frame_picker = frame_ui::FramePicker::new(&self.model, page, item, menu, &base);
+            self.win.frame_picker = frame_ui::FramePicker::new(&self.model, page, item, menu, &base);
         }
-        if let Some((sheet, item)) = self.cover_frame_request.take() {
+        if let Some((sheet, item)) = self.cover.frame_request.take() {
             let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-            self.frame_picker = frame_ui::FramePicker::new_cover(&self.model, sheet, item, &base);
+            self.win.frame_picker = frame_ui::FramePicker::new_cover(&self.model, sheet, item, &base);
         }
-        if let Some(vi) = self.thumb_request.take() {
+        if let Some(vi) = self.win.thumb_request.take() {
             let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-            self.frame_picker = frame_ui::FramePicker::new_thumb(&self.model, vi, &base);
+            self.win.frame_picker = frame_ui::FramePicker::new_thumb(&self.model, vi, &base);
         }
-        let on_cover = self.frame_picker.as_ref().is_some_and(|fp| fp.is_cover());
-        let res = self.frame_picker.as_mut().map(|fp| frame_ui::window(ctx, fp, &mut self.model));
+        let on_cover = self.win.frame_picker.as_ref().is_some_and(|fp| fp.is_cover());
+        let res = self.win.frame_picker.as_mut().map(|fp| frame_ui::window(ctx, fp, &mut self.model));
         if let Some((ch, keep)) = res {
-            if ch { self.dirty = true; self.bump(); if on_cover { self.cover_gen += 1; } }
-            if !keep { self.frame_picker = None; }
+            if ch { self.dirty = true; self.bump(); if on_cover { self.cover.edit_gen += 1; } }
+            if !keep { self.win.frame_picker = None; }
         }
     }
 }

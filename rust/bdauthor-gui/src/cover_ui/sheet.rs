@@ -139,9 +139,9 @@ impl App {
     pub(super) fn sheet_central(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, doc: &mut dyn SheetDoc) {
         // apercu regenere quand le document, les champs automatiques ou la finesse necessaire ont change
         let vars = self.cover_vars();
-        if vars != self.cover_vars_seen {
-            self.cover_vars_seen = vars.clone();
-            self.cover_gen += 1;
+        if vars != self.cover.vars_seen {
+            self.cover.vars_seen = vars.clone();
+            self.cover.edit_gen += 1;
         }
         let (sw, sh) = doc.sheet_mm();
         let bleed = doc.bleed_mm() as f32;
@@ -156,15 +156,15 @@ impl App {
         let full = resp.rect;
         let viewport = Rect::from_min_max(full.min + vec2(RULER_W, RULER_H), full.max);
         let (skip_input, hover_vp) = self.sheet_navigation(ctx, &resp, viewport);
-        let k = k0 * self.cover_zoom;
+        let k = k0 * self.cover.zoom;
         let half = (viewport.size() + vec2(sw as f32 * k, sh as f32 * k)) * 0.5 - vec2(40.0, 40.0);
-        self.cover_pan = vec2(self.cover_pan.x.clamp(-half.x.max(0.0), half.x.max(0.0)), self.cover_pan.y.clamp(-half.y.max(0.0), half.y.max(0.0)));
-        let rect = Rect::from_center_size(viewport.center() + self.cover_pan, vec2(sw as f32 * k, sh as f32 * k));
+        self.cover.pan = vec2(self.cover.pan.x.clamp(-half.x.max(0.0), half.x.max(0.0)), self.cover.pan.y.clamp(-half.y.max(0.0), half.y.max(0.0)));
+        let rect = Rect::from_center_size(viewport.center() + self.cover.pan, vec2(sw as f32 * k, sh as f32 * k));
         let tex_rect = self.render_preview(ctx, &*doc, &vars, viewport, rect, k);
         let painter = full_painter.with_clip_rect(viewport);
         let bg = self.cfg.cover_bg;
         painter.rect_filled(viewport, 0.0, Color32::from_rgba_unmultiplied(bg[0], bg[1], bg[2], bg[3]));
-        match &self.cover_tex {
+        match &self.cover.tex {
             Some(t) => painter.image(t.id(), tex_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE),
             None => painter.rect_filled(rect, 0.0, Color32::from_gray(30)),
         };
@@ -188,12 +188,12 @@ impl App {
             self.drag_sheet_marquee(&s, doc);
         }
         self.draw_grid(&painter, &*doc, view, snapped);
-        if resp.drag_stopped() { self.cover_drag = None; self.cover_marquee = None; }
+        if resp.drag_stopped() { self.cover.drag = None; self.cover.marquee = None; }
         if self.cover_text_on_sheet(ctx, &resp, &painter, doc, &tgeom, viewport, &|x, y| view.to_screen(x, y)) { self.cover_changed(); }
         // fin de l'edition sur la feuille : l'apercu rend le clavier (fleches, Suppr... pour les elements)
-        if self.cover_text_edit.is_none() && resp.has_focus() { resp.surrender_focus(); }
+        if self.cover.text_edit.is_none() && resp.has_focus() { resp.surrender_focus(); }
         if self.cover_keys(ctx, doc) { self.cover_changed(); }
-        let pos_txt = hover_vp.map(|p| { let (x, y) = view.to_mm(p); if self.cover_inch { format!("X {:.2} in   Y {:.2} in   ·   ", x / 25.4, y / 25.4) } else { format!("X {x:.1} mm   Y {y:.1} mm   ·   ") } }).unwrap_or_default();
+        let pos_txt = hover_vp.map(|p| { let (x, y) = view.to_mm(p); if self.cover.inch { format!("X {:.2} in   Y {:.2} in   ·   ", x / 25.4, y / 25.4) } else { format!("X {x:.1} mm   Y {y:.1} mm   ·   ") } }).unwrap_or_default();
         ui.label(egui::RichText::new(trf!("{}Drag: move · corners: resize (Shift: proportional) · rectangle or Shift+click: multiple selection · double-click a text: type on the sheet · arrows: move by 0.5 mm (Shift 5 mm, Ctrl 0.1 mm) · Alt: no snapping · Ctrl+C/X/V · Del · Ctrl+Z / Ctrl+Y", pos_txt)).weak());
     }
 
@@ -201,22 +201,22 @@ impl App {
     /// reelle (points par mm).
     fn sheet_toolbar(&mut self, ui: &mut egui::Ui, k0: f32, real: f32) {
         ui.horizontal(|ui| {
-            let z = self.cover_zoom;
-            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() { let nz = (z / 1.25).max(0.25); self.cover_pan *= nz / z; self.cover_zoom = nz; }
-            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() { let nz = (z * 1.25).min(16.0); self.cover_pan *= nz / z; self.cover_zoom = nz; }
-            if ui.small_button(tr("Fit")).on_hover_text(tr("Whole sheet in the window")).clicked() { self.cover_zoom = 1.0; self.cover_pan = egui::Vec2::ZERO; }
-            if ui.small_button("1:1").on_hover_text(tr("Actual size (approximate: screen assumed at 96 dpi)")).clicked() { self.cover_zoom = (real / k0).clamp(0.25, 16.0); self.cover_pan = egui::Vec2::ZERO; }
-            ui.label(format!("{:.0} %", k0 * self.cover_zoom / real * 100.0)).on_hover_text(tr("100% = actual size"));
+            let z = self.cover.zoom;
+            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() { let nz = (z / 1.25).max(0.25); self.cover.pan *= nz / z; self.cover.zoom = nz; }
+            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() { let nz = (z * 1.25).min(16.0); self.cover.pan *= nz / z; self.cover.zoom = nz; }
+            if ui.small_button(tr("Fit")).on_hover_text(tr("Whole sheet in the window")).clicked() { self.cover.zoom = 1.0; self.cover.pan = egui::Vec2::ZERO; }
+            if ui.small_button("1:1").on_hover_text(tr("Actual size (approximate: screen assumed at 96 dpi)")).clicked() { self.cover.zoom = (real / k0).clamp(0.25, 16.0); self.cover.pan = egui::Vec2::ZERO; }
+            ui.label(format!("{:.0} %", k0 * self.cover.zoom / real * 100.0)).on_hover_text(tr("100% = actual size"));
             ui.separator();
-            ui.selectable_value(&mut self.cover_inch, false, "mm");
-            ui.selectable_value(&mut self.cover_inch, true, "pouces");
+            ui.selectable_value(&mut self.cover.inch, false, "mm");
+            ui.selectable_value(&mut self.cover.inch, true, "pouces");
             ui.separator();
-            ui.checkbox(&mut self.cover_snap, tr("Snap")).on_hover_text(tr("While moving or resizing, the edges and centers snap to the guides of the sheet and to the other visible items (magenta lines). Alt: temporarily off."));
-            ui.checkbox(&mut self.cover_grid, tr("Grid")).on_hover_text(tr("Moved and resized edges snap to a grid of this step (Alt: temporarily off)"));
-            if self.cover_grid {
-                let (mut v, unit, spd) = if self.cover_inch { (self.cover_grid_mm / 25.4, " in", 0.005) } else { (self.cover_grid_mm, " mm", 0.1) };
+            ui.checkbox(&mut self.cover.snap, tr("Snap")).on_hover_text(tr("While moving or resizing, the edges and centers snap to the guides of the sheet and to the other visible items (magenta lines). Alt: temporarily off."));
+            ui.checkbox(&mut self.cover.grid, tr("Grid")).on_hover_text(tr("Moved and resized edges snap to a grid of this step (Alt: temporarily off)"));
+            if self.cover.grid {
+                let (mut v, unit, spd) = if self.cover.inch { (self.cover.grid_mm / 25.4, " in", 0.005) } else { (self.cover.grid_mm, " mm", 0.1) };
                 if ui.add(egui::DragValue::new(&mut v).range(0.02..=100.0).speed(spd).suffix(unit)).on_hover_text(tr("Grid step")).changed() {
-                    self.cover_grid_mm = (if self.cover_inch { v * 25.4 } else { v }).clamp(0.5, 100.0);
+                    self.cover.grid_mm = (if self.cover.inch { v * 25.4 } else { v }).clamp(0.5, 100.0);
                 }
             }
             ui.separator();
@@ -236,14 +236,14 @@ impl App {
     fn sheet_navigation(&mut self, ctx: &egui::Context, resp: &egui::Response, viewport: Rect) -> (bool, Option<egui::Pos2>) {
         // deplacement (clic molette, clic droit maintenu ou Espace + bouton gauche) et zoom a la molette, centre sur le curseur
         // en edition du texte sur la feuille, la feuille a le focus clavier : seuls les boutons de la souris deplacent la vue
-        let sheet_focus = self.cover_text_edit.is_some() && ctx.memory(|m| m.has_focus(resp.id));
-        let panning = (resp.hovered() || self.cover_panning)
+        let sheet_focus = self.cover.text_edit.is_some() && ctx.memory(|m| m.has_focus(resp.id));
+        let panning = (resp.hovered() || self.cover.panning)
             && ((!ctx.wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space) && i.pointer.primary_down()))
                 || ((!ctx.wants_keyboard_input() || sheet_focus) && ctx.input(|i| i.pointer.middle_down() || i.pointer.secondary_down())));
-        let skip_input = panning || self.cover_panning;
-        self.cover_panning = panning;
+        let skip_input = panning || self.cover.panning;
+        self.cover.panning = panning;
         if panning {
-            self.cover_pan += ctx.input(|i| i.pointer.delta());
+            self.cover.pan += ctx.input(|i| i.pointer.delta());
             ctx.set_cursor_icon(CursorIcon::Grabbing);
         }
         let hover_vp = resp.hover_pos().filter(|p| viewport.contains(*p));
@@ -251,11 +251,11 @@ impl App {
             let (scroll, zd) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let f = (scroll * 0.0015).exp() * zd;
             if (f - 1.0).abs() > 1e-4 {
-                let z = self.cover_zoom;
+                let z = self.cover.zoom;
                 let nz = (z * f).clamp(0.25, 16.0);
-                let c0 = viewport.center() + self.cover_pan;
-                self.cover_pan = (ptr - (ptr - c0) * (nz / z)) - viewport.center();
-                self.cover_zoom = nz;
+                let c0 = viewport.center() + self.cover.pan;
+                self.cover.pan = (ptr - (ptr - c0) * (nz / z)) - viewport.center();
+                self.cover.zoom = nz;
                 ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
@@ -288,12 +288,12 @@ impl App {
         let zoom_wait = {
             let id = egui::Id::new("cover_zoom_moved");
             let now = ctx.input(|i| i.time);
-            let (z0, t0) = ctx.data(|d| d.get_temp::<(f32, f64)>(id)).unwrap_or((self.cover_zoom, f64::NEG_INFINITY));
-            let t = if (z0 - self.cover_zoom).abs() > 1e-6 { now } else { t0 };
-            ctx.data_mut(|d| d.insert_temp(id, (self.cover_zoom, t)));
+            let (z0, t0) = ctx.data(|d| d.get_temp::<(f32, f64)>(id)).unwrap_or((self.cover.zoom, f64::NEG_INFINITY));
+            let t = if (z0 - self.cover.zoom).abs() > 1e-6 { now } else { t0 };
+            ctx.data_mut(|d| d.insert_temp(id, (self.cover.zoom, t)));
             let left = 0.15 - (now - t);
-            let wait = left > 0.0 && self.cover_gen == self.cover_seen && self.cover_tex.is_some();
-            if wait && (self.cover_tex_dpi != want_dpi || !cur.as_ref().is_some_and(covers)) { ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01)); }
+            let wait = left > 0.0 && self.cover.edit_gen == self.cover.preview_gen && self.cover.tex.is_some();
+            if wait && (self.cover.tex_dpi != want_dpi || !cur.as_ref().is_some_and(covers)) { ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01)); }
             wait
         };
         // epreuvage a l'ecran (couleurs d'impression CMJN) applique aux images de l'apercu
@@ -307,20 +307,20 @@ impl App {
             if let Some((mut img, (ox, oy))) = d.img {
                 if let Some(p) = &proof { p.apply(&mut img); }
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
-                match &mut self.cover_tex {
+                match &mut self.cover.tex {
                     Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                    None => self.cover_tex = Some(ctx.load_texture("jaquette", ci, egui::TextureOptions::LINEAR)),
+                    None => self.cover.tex = Some(ctx.load_texture("jaquette", ci, egui::TextureOptions::LINEAR)),
                 }
                 ctx.data_mut(|dd| dd.insert_temp(tex_id, (d.key.1, ox, oy, img.width as i32, img.height as i32)));
-                self.cover_seen = d.key.0;
-                self.cover_tex_dpi = d.key.1;
+                self.cover.preview_gen = d.key.0;
+                self.cover.tex_dpi = d.key.1;
             }
             // demande terminee ; en cas d'echec elle reste notee pour ne pas etre relancee en boucle
             let mut last = worker.last.lock().unwrap();
             if ok && *last == Some(d.key) { *last = None; }
         }
         let cur: Option<(u32, i32, i32, i32, i32)> = ctx.data(|d| d.get_temp(tex_id));
-        let stale = self.cover_gen != self.cover_seen || self.cover_tex.is_none() || self.cover_tex_dpi != want_dpi || !cur.as_ref().is_some_and(covers);
+        let stale = self.cover.edit_gen != self.cover.preview_gen || self.cover.tex.is_none() || self.cover.tex_dpi != want_dpi || !cur.as_ref().is_some_and(covers);
         if !zoom_wait && stale {
             let base = self.base_dir();
             if let Ok(r) = &self.renderer {
@@ -333,7 +333,7 @@ impl App {
                         let (x0, y0) = (((a.x - mx) * f).floor() as i32, ((a.y - my) * f).floor() as i32);
                         (x0, y0, (((z.x + mx) * f).ceil() as i32 - x0), (((z.y + my) * f).ceil() as i32 - y0))
                     });
-                    let key = (self.cover_gen, want_dpi, want);
+                    let key = (self.cover.edit_gen, want_dpi, want);
                     let mut last = worker.last.lock().unwrap();
                     if *last != Some(key) {
                         let layout = doc.layout_with(want_dpi, &base, &vars);
@@ -342,16 +342,16 @@ impl App {
                 } else if let Ok((mut img, _)) = r.render_sheet_region(&*doc, want_dpi, &base, &vars, None) {
                     if let Some(p) = &proof { p.apply(&mut img); }
                     let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
-                    match &mut self.cover_tex {
+                    match &mut self.cover.tex {
                         Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                        None => self.cover_tex = Some(ctx.load_texture("jaquette", ci, egui::TextureOptions::LINEAR)),
+                        None => self.cover.tex = Some(ctx.load_texture("jaquette", ci, egui::TextureOptions::LINEAR)),
                     }
                     ctx.data_mut(|d| d.insert_temp(tex_id, (want_dpi, 0, 0, 0, 0)));
-                    self.cover_seen = self.cover_gen;
-                    self.cover_tex_dpi = want_dpi;
+                    self.cover.preview_gen = self.cover.edit_gen;
+                    self.cover.tex_dpi = want_dpi;
                 }
             }
-            if !region_mode { self.cover_seen = self.cover_gen; self.cover_tex_dpi = want_dpi; }
+            if !region_mode { self.cover.preview_gen = self.cover.edit_gen; self.cover.tex_dpi = want_dpi; }
         }
         match ctx.data(|d| d.get_temp::<(u32, i32, i32, i32, i32)>(tex_id)) {
             Some((d, x, y, w, h)) if w > 0 => {
@@ -374,7 +374,7 @@ impl App {
         for (x1, y1, x2, y2) in lines { painter.line_segment([to_screen(x1, y1), to_screen(x2, y2)], guide); }
         for (cx, cy, r) in circles { painter.circle_stroke(to_screen(cx, cy), r as f32 * k, guide); }
         // zone de securite
-        if self.cover_safe {
+        if self.cover.safe {
             let orange = Stroke::new(1.0_f32, Color32::from_rgb(255, 170, 60));
             let (srects, scircles) = doc.safe_guides();
             for (x, y, w, h) in srects {
@@ -396,11 +396,11 @@ impl App {
             for &i in selection { let (bx, by, bw, bh) = item_bbox(&doc.items()[i]); x0 = x0.min(bx); y0 = y0.min(by); x1 = x1.max(bx + bw); y1 = y1.max(by + bh); }
             Some((to_screen(x0, y0), to_screen(x1, y1)))
         };
-        draw_ruler(&full_painter, top, true, origin.x + bleed * k, k, self.cover_inch, hover_vp.map(|p| p.x), band.map(|b| (b.0.x, b.1.x)));
-        draw_ruler(&full_painter, left, false, origin.y + bleed * k, k, self.cover_inch, hover_vp.map(|p| p.y), band.map(|b| (b.0.y, b.1.y)));
+        draw_ruler(&full_painter, top, true, origin.x + bleed * k, k, self.cover.inch, hover_vp.map(|p| p.x), band.map(|b| (b.0.x, b.1.x)));
+        draw_ruler(&full_painter, left, false, origin.y + bleed * k, k, self.cover.inch, hover_vp.map(|p| p.y), band.map(|b| (b.0.y, b.1.y)));
         let corner = Rect::from_min_max(full.min, viewport.min);
         full_painter.rect_filled(corner, 0.0, Color32::from_gray(38));
-        full_painter.text(corner.center(), egui::Align2::CENTER_CENTER, if self.cover_inch { "in" } else { "mm" }, egui::FontId::proportional(9.0), Color32::from_gray(190));
+        full_painter.text(corner.center(), egui::Align2::CENTER_CENTER, if self.cover.inch { "in" } else { "mm" }, egui::FontId::proportional(9.0), Color32::from_gray(190));
     }
 
     /// Cadres des elements : poignees pour un element seul, tirets pour une selection multiple ; une ligne n'a que ses deux extremites.
@@ -456,7 +456,7 @@ impl App {
         // element tourne : les fleches de redimensionnement n'auraient pas le bon sens
         let tilted_sel = sel.and_then(|i| doc.items().get(i)).is_some_and(|it| bdauthor_core::rotate::is_rotated(it.rot) && it.line_ends().is_none());
         let icon_of = |h: u8| match h { 11 => CursorIcon::Alias, _ if tilted_sel => CursorIcon::Move, 7 | 8 => CursorIcon::ResizeHorizontal, 9 | 10 => CursorIcon::ResizeVertical, 1 | 4 => CursorIcon::ResizeNwSe, _ => CursorIcon::ResizeNeSw };
-        if let Some(d) = &self.cover_drag {
+        if let Some(d) = &self.cover.drag {
             ctx.set_cursor_icon(if d.handle == 0 { CursorIcon::Grabbing } else if d.handle == 5 || d.handle == 6 { CursorIcon::Crosshair } else { icon_of(d.handle) });
         } else if let Some(p) = hover_vp {
             let h = sel.filter(|&i| usable(&doc.items()[i])).map(|i| handle_at(p, &doc.items()[i])).unwrap_or(0);
@@ -478,29 +478,29 @@ impl App {
         let handle_at = |p: egui::Pos2, it: &CoverItem| s.view.handle_at(p, it);
         let usable = |it: &CoverItem| usable(layers, it);
         // texte edite sur la feuille : toujours le seul element selectionne, utilisable, de type texte
-        if let Some(ed) = self.cover_text_edit {
-            let ok = ed.page == self.cover_page && self.cover_sel == Some(ed.item) && selection.len() == 1
+        if let Some(ed) = self.cover.text_edit {
+            let ok = ed.page == self.cover.page && self.cover.sel == Some(ed.item) && selection.len() == 1
                 && doc.items().get(ed.item).is_some_and(|it| usable(it) && matches!(it.kind, CoverKind::Text { .. }));
-            if !ok { self.cover_text_edit = None; }
+            if !ok { self.cover.text_edit = None; }
         }
-        let tgeom = self.cover_text_edit.map(|ed| self.sheet_text_geom(&*doc, ed.item, &vars)).unwrap_or_default();
+        let tgeom = self.cover.text_edit.map(|ed| self.sheet_text_geom(&*doc, ed.item, &vars)).unwrap_or_default();
         // cadre du texte edite (tourne avec lui) : le point ecran est-il dedans (a `pad` points pres) ?
         let in_edit = |p: egui::Pos2, pad: f32| -> bool {
-            let Some(ed) = self.cover_text_edit else { return false };
+            let Some(ed) = self.cover.text_edit else { return false };
             let it = &doc.items()[ed.item];
             bdauthor_core::rotate::contains((it.x, it.y, it.w, it.h), it.rot, to_mm(p), (pad / k) as f64)
         };
         // clic ou glisser dans le cadre du texte edite (hors poignees) : curseur et selection
         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
-        let text_press = match (self.cover_text_edit, press) {
+        let text_press = match (self.cover.text_edit, press) {
             (Some(ed), Some(p)) => in_edit(p, 2.0) && handle_at(p, &doc.items()[ed.item]) == 0,
             _ => false,
         };
-        if let Some(p) = hover_vp { if in_edit(p, 0.0) && self.cover_drag.is_none() { ctx.set_cursor_icon(CursorIcon::Text); } }
+        if let Some(p) = hover_vp { if in_edit(p, 0.0) && self.cover.drag.is_none() { ctx.set_cursor_icon(CursorIcon::Text); } }
         // debut : poignee de l'element selectionne ; sinon element sous la souris (Maj/Ctrl : s'ajoute a la selection) ; sinon rectangle de selection
         if skip_input {
-            self.cover_drag = None;
-            self.cover_marquee = None;
+            self.cover.drag = None;
+            self.cover.marquee = None;
         } else if text_press && (resp.drag_started() || resp.clicked()) {
             self.text_click(s, doc, &tgeom, press);
         } else if resp.drag_started() {
@@ -509,7 +509,7 @@ impl App {
             self.sheet_click(s, doc);
         }
         // selection a la souris dans le texte edite
-        if let Some(ed) = self.cover_text_edit.as_mut() {
+        if let Some(ed) = self.cover.text_edit.as_mut() {
             if ed.dragging {
                 if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
                     if let Some(r) = tgeom.hit(p, &to_screen) { ed.caret = r; }
@@ -527,7 +527,7 @@ impl App {
         let shift = ctx.input(|i| i.modifiers.shift);
         let started = resp.drag_started();
         let p = if started { press } else { resp.interact_pointer_pos() };
-        if let (Some(ed), Some(p)) = (self.cover_text_edit.as_mut(), p) {
+        if let (Some(ed), Some(p)) = (self.cover.text_edit.as_mut(), p) {
             let r = tgeom.hit(p, &to_screen).unwrap_or(ed.caret);
             if !started && resp.double_clicked() {
                 if let CoverKind::Text { text, .. } = &doc.items()[ed.item].kind {
@@ -556,7 +556,7 @@ impl App {
         let usable = |it: &CoverItem| usable(layers, it);
         let extend = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
         let len = doc.items().len();
-        self.cover_text_edit = None;
+        self.cover.text_edit = None;
         if let Some(p) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) {
             let mut target = None;
             if let Some(i) = sel.filter(|&i| usable(&doc.items()[i])) {
@@ -577,12 +577,12 @@ impl App {
                         self.cover_selection(len).into_iter().filter(|&j| usable(&doc.items()[j])).map(|j| { let it = &doc.items()[j]; (j, (it.x, it.y, it.w, it.h)) }).collect()
                     } else { Vec::new() };
                     let it = &doc.items()[i];
-                    self.cover_drag = Some(CoverDrag { item: i, handle: h, orig: (it.x, it.y, it.w, it.h), rot0: it.rot, start: to_mm(p), group, fixed: it.line_ends().map(|(a, b)| if h == 5 { b } else { a }).unwrap_or((0.0, 0.0)) });
+                    self.cover.drag = Some(CoverDrag { item: i, handle: h, orig: (it.x, it.y, it.w, it.h), rot0: it.rot, start: to_mm(p), group, fixed: it.line_ends().map(|(a, b)| if h == 5 { b } else { a }).unwrap_or((0.0, 0.0)) });
                 }
                 None => if viewport.contains(p) {
                     let base = if extend { selection.clone() } else { Vec::new() };
                     if !extend { self.cover_select_only(None); }
-                    self.cover_marquee = Some((to_mm(p), base));
+                    self.cover.marquee = Some((to_mm(p), base));
                 }
             }
         }
@@ -597,7 +597,7 @@ impl App {
         let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let hit = |p: egui::Pos2, items: &[CoverItem]| s.view.hit(p, items, layers);
         let extend = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
-        self.cover_text_edit = None;
+        self.cover.text_edit = None;
         if let Some(p) = resp.interact_pointer_pos() {
             match hit(p, doc.items()) {
                 Some(i) if extend => {
@@ -612,14 +612,14 @@ impl App {
             if resp.double_clicked() && !extend {
                 if let Some(i) = hit(p, doc.items()) {
                     if matches!(&doc.items()[i].kind, CoverKind::VideoImage { frame } if frame.video.is_some()) {
-                        self.cover_frame_request = Some((self.cover_page as usize, i));
+                        self.cover.frame_request = Some((self.cover.page as usize, i));
                     }
                     // double clic sur un texte : edition sur la feuille, le mot double-clique selectionne
                     if let CoverKind::Text { text, .. } = &doc.items()[i].kind {
                         let g = self.sheet_text_geom(&*doc, i, &vars);
                         let r = g.hit(p, &to_screen).unwrap_or(text.chars().count());
                         let (a, b) = word_around(text, r);
-                        self.cover_text_edit = Some(SheetTextEdit { page: self.cover_page, item: i, caret: b, anchor: a, dragging: false, goal: None, focused: true });
+                        self.cover.text_edit = Some(SheetTextEdit { page: self.cover.page, item: i, caret: b, anchor: a, dragging: false, goal: None, focused: true });
                         resp.request_focus();
                     }
                 }
@@ -636,7 +636,7 @@ impl App {
         let to_mm = |p: egui::Pos2| s.view.to_mm(p);
         let len = doc.items().len();
         let mut snapped: (Option<f64>, Option<f64>) = (None, None);
-        if let (Some(d), Some(p)) = (self.cover_drag.clone(), resp.interact_pointer_pos()) {
+        if let (Some(d), Some(p)) = (self.cover.drag.clone(), resp.interact_pointer_pos()) {
             if d.item < len && d.handle == 11 {
                 // rotation : angle de depart + angle parcouru autour du centre (Maj : pas de 15 degres ; sinon aimantation a 0, 90,
                 // 180 et -90 degres a 3 degres pres, sauf avec Alt)
@@ -678,7 +678,7 @@ impl App {
                 if !tilted { (nx, ny, nw, nh) = bdauthor_core::rotate::bbox(frame, spin); }
                 let bb0 = (nx, ny);
                 // aimantation (Alt : desactivee) sur les reperes de la feuille et les bords et centres des autres elements
-                if self.cover_snap && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
+                if self.cover.snap && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
                     let (mut xs, mut ys) = doc.snap_lines();
                     for (j, it) in doc.items().iter().enumerate() {
                         if j == d.item || d.group.iter().any(|g| g.0 == j) || !layer_state(&layers, it.layer).0 { continue; }
@@ -691,8 +691,8 @@ impl App {
                     snapped = (gx, gy);
                 }
                 // grille : les bords deplaces s'alignent sur le pas (sauf sur un axe deja aimante a un repere ; Alt : desactivee)
-                if self.cover_grid && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
-                    let st = self.cover_grid_mm.max(0.1);
+                if self.cover.grid && !proportional && !tilted && !ctx.input(|i| i.modifiers.alt) {
+                    let st = self.cover.grid_mm.max(0.1);
                     let g = |v: f64| (v / st).round() * st;
                     let (left, right, top, bottom) = (nx, nx + nw, ny, ny + nh);
                     use bdauthor_core::arrange::Edges;
@@ -731,7 +731,7 @@ impl App {
         let to_mm = |p: egui::Pos2| s.view.to_mm(p);
         let len = doc.items().len();
         let mut snapped: (Option<f64>, Option<f64>) = (None, None);
-        if let (Some(d), Some(p)) = (self.cover_drag.clone(), resp.interact_pointer_pos()) {
+        if let (Some(d), Some(p)) = (self.cover.drag.clone(), resp.interact_pointer_pos()) {
             if d.item < len && (d.handle == 5 || d.handle == 6) {
                 let (mut mx, mut my) = to_mm(p);
                 let (fx, fy) = d.fixed;
@@ -741,7 +741,7 @@ impl App {
                     let ang = (ddy.atan2(ddx) / step).round() * step;
                     let len_mm = ddx.hypot(ddy);
                     (mx, my) = (fx + len_mm * ang.cos(), fy + len_mm * ang.sin());
-                } else if self.cover_snap && !ctx.input(|i| i.modifiers.alt) {
+                } else if self.cover.snap && !ctx.input(|i| i.modifiers.alt) {
                     let (mut xs, mut ys) = doc.snap_lines();
                     for (j, it) in doc.items().iter().enumerate() {
                         if j == d.item || !layer_state(&layers, it.layer).0 { continue; }
@@ -757,8 +757,8 @@ impl App {
                     if let Some(g) = near(mx, &xs) { mx = g; snapped.0 = Some(g); }
                     if let Some(g) = near(my, &ys) { my = g; snapped.1 = Some(g); }
                 }
-                if self.cover_grid && !ctx.input(|i| i.modifiers.alt) && !ctx.input(|i| i.modifiers.shift) {
-                    let st = self.cover_grid_mm.max(0.1);
+                if self.cover.grid && !ctx.input(|i| i.modifiers.alt) && !ctx.input(|i| i.modifiers.shift) {
+                    let st = self.cover.grid_mm.max(0.1);
                     if snapped.0.is_none() { mx = (mx / st).round() * st; }
                     if snapped.1.is_none() { my = (my / st).round() * st; }
                 }
@@ -777,7 +777,7 @@ impl App {
         let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let to_mm = |p: egui::Pos2| s.view.to_mm(p);
         let usable = |it: &CoverItem| usable(layers, it);
-        if let Some((s0, base)) = self.cover_marquee.clone() {
+        if let Some((s0, base)) = self.cover.marquee.clone() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (mx, my) = to_mm(p);
                 let (x0, x1, y0, y1) = (s0.0.min(mx), s0.0.max(mx), s0.1.min(my), s0.1.max(my));
@@ -800,8 +800,8 @@ impl App {
         let SheetView { k, bleed, .. } = view;
         let to_screen = |x: f64, y: f64| view.to_screen(x, y);
         // grille (discrete, seulement si elle reste lisible a cette echelle)
-        if self.cover_grid && self.cover_grid_mm * k as f64 >= 5.0 {
-            let st = self.cover_grid_mm;
+        if self.cover.grid && self.cover.grid_mm * k as f64 >= 5.0 {
+            let st = self.cover.grid_mm;
             let col = Color32::from_rgba_unmultiplied(255, 255, 255, 28);
             let (mut gx, mut n) = (0.0_f64, 0);
             while gx <= sw - 2.0 * bleed as f64 && n < 2000 { painter.line_segment([to_screen(gx, 0.0), to_screen(gx, sh - 2.0 * bleed as f64)], Stroke::new(1.0_f32, col)); gx += st; n += 1; }
@@ -809,10 +809,10 @@ impl App {
             while gy <= sh - 2.0 * bleed as f64 && n < 2000 { painter.line_segment([to_screen(0.0, gy), to_screen(sw - 2.0 * bleed as f64, gy)], Stroke::new(1.0_f32, col)); gy += st; n += 1; }
         }
         // traits d'aimantation
-        if let (Some(g), true) = (snapped.0, self.cover_drag.is_some()) {
+        if let (Some(g), true) = (snapped.0, self.cover.drag.is_some()) {
             painter.line_segment([to_screen(g, -(bleed as f64)), to_screen(g, sh - bleed as f64)], Stroke::new(1.0_f32, Color32::from_rgb(255, 80, 200)));
         }
-        if let (Some(g), true) = (snapped.1, self.cover_drag.is_some()) {
+        if let (Some(g), true) = (snapped.1, self.cover.drag.is_some()) {
             painter.line_segment([to_screen(-(bleed as f64), g), to_screen(sw - bleed as f64, g)], Stroke::new(1.0_f32, Color32::from_rgb(255, 80, 200)));
         }
     }

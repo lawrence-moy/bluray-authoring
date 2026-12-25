@@ -25,8 +25,8 @@ impl App {
         let base = self.base_dir();
         estimate(&self.model, &|i| {
             let Some(v) = self.model.videos.get(i) else { return VideoFacts::default() };
-            let duration = self.durations.get(&v.file).copied();
-            let height = self.video_sizes.get(&v.file).map(|s| s.0);
+            let duration = self.media.durations.get(&v.file).copied();
+            let height = self.media.video_sizes.get(&v.file).map(|s| s.0);
             let source_kbps = match (duration, file_size(crate::editor_ui::abs_path(&base, &v.file))) {
                 (Some(d), Some(b)) if d > 0.0 => Some((b as f64 * 8.0 / d / 1000.0) as u32),
                 _ => None,

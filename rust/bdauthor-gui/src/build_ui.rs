@@ -1,10 +1,47 @@
 //! Fenetre « Generer le disque » : bouton de generation, progression, resultat, gravure et journal de la construction.
 use crate::i18n::{tr, trf};
-use crate::{burn, duration_text, os_window, App};
+use crate::{burn, duration_text, os_window, App, Msg};
 use bdauthor_core::ffmpeg::FfmpegProgress;
 use eframe::egui;
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Instant;
+
+/// Construction du disque : fenetre, avancement, journal et resultat.
+pub(crate) struct BuildUi {
+    /// fenetre « Generer le disque » (journal de construction)
+    pub(crate) open: bool,
+    /// construction : avancement detaille de ffmpeg et heure de depart (temps ecoule, fin estimee)
+    pub(crate) ffmpeg_detail: Option<bdauthor_core::ffmpeg::FfmpegProgress>,
+    pub(crate) t0: Option<std::time::Instant>,
+    pub(crate) log: Vec<String>,
+    pub(crate) progress: f32,
+    pub(crate) rx: Option<Receiver<Msg>>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) result: Option<(bool, String)>,
+    /// image ISO de la derniere generation, et resultat du dernier envoi au graveur
+    pub(crate) iso: Option<PathBuf>,
+    pub(crate) burn_msg: Option<(bool, String)>,
+}
+
+impl Default for BuildUi {
+    fn default() -> Self {
+        BuildUi {
+            open: false,
+            ffmpeg_detail: None,
+            t0: None,
+            log: vec![],
+            progress: 0.0,
+            rx: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            result: None,
+            iso: None,
+            burn_msg: None,
+        }
+    }
+}
 
 impl App {
     /// Fenetre de generation.
@@ -13,12 +50,12 @@ impl App {
         let (mut start, mut cancel_req, mut burn_req) = (false, false, false);
         let can_build = !self.model.videos.is_empty();
         // image prete a graver : generation reussie qui a produit une image
-        let iso_ready = (!busy && self.result.as_ref().is_some_and(|r| r.0)).then(|| self.built_iso.clone()).flatten()
+        let iso_ready = (!busy && self.build.result.as_ref().is_some_and(|r| r.0)).then(|| self.build.iso.clone()).flatten()
             .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
-        let burn_msg = self.burn_msg.clone();
+        let burn_msg = self.build.burn_msg.clone();
         {
-            let (progress, result, log) = (self.progress, &self.result, &self.log);
-            let (detail, t0) = (self.ffmpeg_detail, self.build_t0);
+            let (progress, result, log) = (self.build.progress, &self.build.result, &self.build.log);
+            let (detail, t0) = (self.build.ffmpeg_detail, self.build.t0);
             os_window(ctx, "generation_disque", tr("Build the disc"), [760.0, 520.0], &mut open, &mut |ui| {
                 ui.horizontal(|ui| {
                     if busy {
@@ -54,16 +91,16 @@ impl App {
                 });
             });
         }
-        self.show_build = open;
+        self.build.open = open;
         if burn_req {
             if let Some((iso, _)) = &iso_ready {
-                self.burn_msg = Some(match burn::burn(iso) {
+                self.build.burn_msg = Some(match burn::burn(iso) {
                     Ok(()) => (true, tr("Disc image burner opened: choose the drive and start the burning.").to_string()),
                     Err(e) => (false, trf!("Cannot burn: {}", e)),
                 });
             }
         }
-        if cancel_req { self.cancel.store(true, Ordering::Relaxed); }
+        if cancel_req { self.build.cancel.store(true, Ordering::Relaxed); }
         if start { self.start_build(ctx); }
     }
 }

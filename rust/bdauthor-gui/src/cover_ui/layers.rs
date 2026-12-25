@@ -19,14 +19,14 @@ impl App {
         let orig = layers_or_default(doc.layers());
         let mut layers = orig.clone();
         let nl = layers.len();
-        let mut active = self.cover_layer.min(nl - 1);
+        let mut active = self.cover.layer.min(nl - 1);
         let acts = self.layer_list_ui(ui, &*doc, &mut layers, active);
         changed |= self.apply_list_actions(ui, doc, &mut layers, &mut active, acts);
         if layers != orig {
             *doc.layers_mut() = normalize_layers(layers);
             changed = true;
         }
-        self.cover_layer = active;
+        self.cover.layer = active;
         let n = doc.items().len();
         let (sw, sh) = doc.sheet_mm();
         let bleed = doc.bleed_mm();
@@ -62,7 +62,7 @@ impl App {
             if let Some(a) = align { changed |= bdauthor_core::cover::align_cover(doc.items_mut(), &sel, a, (tw, th)); }
         }
         // element principal : ses reglages s'affichent ; en selection multiple, ce qui y change passe aux autres du meme type
-        let Some(i) = self.cover_sel.filter(|p| sel.contains(p)).or_else(|| sel.first().copied()) else { return changed };
+        let Some(i) = self.cover.sel.filter(|p| sel.contains(p)).or_else(|| sel.first().copied()) else { return changed };
         ui.separator();
         if sel.len() > 1 {
             let main = &doc.items()[i];
@@ -97,22 +97,22 @@ impl App {
         crate::help(ui, tr("Layers and items (from foreground, at the top, to background). Drag the ☰ handle to reorder, move an item to another layer, or move a layer. + / −: expand or collapse."));
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("+ Layer")).on_hover_text(tr("New layer in the foreground; new items go into the active layer")).clicked() { op = Some(CoverOp::Add); }
-            if ui.small_button(tr("+ all")).on_hover_text(tr("Expand all layers")).clicked() { self.cover_closed.clear(); }
-            if ui.small_button(tr("− all")).on_hover_text(tr("Collapse all layers")).clicked() { for l in 0..nl { self.cover_closed.insert(l); } }
+            if ui.small_button(tr("+ all")).on_hover_text(tr("Expand all layers")).clicked() { self.cover.closed.clear(); }
+            if ui.small_button(tr("− all")).on_hover_text(tr("Collapse all layers")).clicked() { for l in 0..nl { self.cover.closed.insert(l); } }
         });
         egui::ScrollArea::vertical().id_salt("jaquette_liste").auto_shrink([false, true]).max_height(300.0).show(ui, |ui| {
             let list = egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 for l in (0..nl).rev() {
-                    let open = !self.cover_closed.contains(&l);
+                    let open = !self.cover.closed.contains(&l);
                     let count = (0..n).filter(|&i| doc.items()[i].layer == l).count();
                     let r = ui.horizontal(|ui| {
                         let _ = ui.dnd_drag_source(egui::Id::new(("cal", l)), CoverRow::Layer(l), |ui| ui.label(egui::RichText::new("☰").strong().size(ICON)))
                             .response.on_hover_text(tr("Drag to move the layer (with its items)"));
                         if ui.small_button(ico(pm(open))).on_hover_text(if open { tr("Collapse the layer") } else { tr("Expand the layer") }).clicked() { toggle = Some(l); }
-                        let editing = matches!(&self.cover_layer_edit, Some((e, _)) if *e == l);
+                        let editing = matches!(&self.cover.layer_edit, Some((e, _)) if *e == l);
                         if editing {
-                            if let Some((_, text)) = &mut self.cover_layer_edit {
+                            if let Some((_, text)) = &mut self.cover.layer_edit {
                                 let te = ui.add(egui::TextEdit::singleline(text).desired_width(130.0));
                                 if !te.has_focus() && !te.lost_focus() { te.request_focus(); }
                                 if te.lost_focus() { rename_done = true; }
@@ -120,7 +120,7 @@ impl App {
                         } else {
                             let resp = ui.selectable_label(active == l, egui::RichText::new(format!("{}  ({count})", layers[l].name))).on_hover_text(tr("Active layer: receives new items. Double-click: rename"));
                             if resp.clicked() { activate = Some(l); }
-                            if resp.double_clicked() { self.cover_layer_edit = Some((l, layers[l].name.clone())); }
+                            if resp.double_clicked() { self.cover.layer_edit = Some((l, layers[l].name.clone())); }
                         }
                         // boutons alignes a droite (de gauche a droite : renommer, supprimer, cacher, verrouiller), en colonnes d'un calque a l'autre
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -134,7 +134,7 @@ impl App {
                                     if ui.button(tr("Delete the layer and its items")).clicked() { op = Some(CoverOp::Remove(l, false)); ui.close_menu(); }
                                 }).response.on_hover_text(tr("Delete the layer"));
                             }
-                            if !editing && ui.small_button(ico("✏")).on_hover_text(tr("Rename the layer")).clicked() { self.cover_layer_edit = Some((l, layers[l].name.clone())); }
+                            if !editing && ui.small_button(ico("✏")).on_hover_text(tr("Rename the layer")).clicked() { self.cover.layer_edit = Some((l, layers[l].name.clone())); }
                         });
                     }).response;
                     rows.push((CoverRow::Layer(l), r.rect));
@@ -172,9 +172,9 @@ impl App {
             } else { self.cover_select_only(Some(i)); }
         }
         if let Some(l) = acts.activate { *active = l; }
-        if let Some(l) = acts.toggle { if !self.cover_closed.remove(&l) { self.cover_closed.insert(l); } }
+        if let Some(l) = acts.toggle { if !self.cover.closed.remove(&l) { self.cover.closed.insert(l); } }
         if acts.rename_done {
-            if let Some((l, t)) = self.cover_layer_edit.take() {
+            if let Some((l, t)) = self.cover.layer_edit.take() {
                 if l < layers.len() && !t.trim().is_empty() { layers[l].name = t.trim().to_string(); }
             }
         }
@@ -187,7 +187,7 @@ impl App {
                 if bdauthor_core::cover::remove_layer(doc.items_mut(), layers, l, keep) {
                     *active = (*active).min(layers.len() - 1);
                     self.cover_select_only(None);
-                    self.cover_closed.clear();
+                    self.cover.closed.clear();
                 }
             }
             Some(CoverOp::MoveItem { from, layer, before }) if layer < nl => {
@@ -199,7 +199,7 @@ impl App {
             Some(CoverOp::MoveLayer { from, to }) => {
                 if bdauthor_core::cover::move_layer(doc.items_mut(), layers, from, to) {
                     *active = bdauthor_core::cover::moved_index(*active, from, to);
-                    self.cover_closed.clear();
+                    self.cover.closed.clear();
                 }
             }
             _ => {}
@@ -233,7 +233,7 @@ impl App {
             if ui.add_enabled(!self.model.videos.is_empty(), egui::Button::new(tr("+ Video image"))).on_hover_text(tr("A frame of one of the project's videos, chosen image by image (same widget as in the menu editor)")).clicked() {
                 let w = (tw * 0.4).min(100.0);
                 let mut it = CoverItem::video_image((tw - w) / 2.0, 50.0, w, w * 9.0 / 16.0);
-                if let CoverKind::VideoImage { frame } = &mut it.kind { frame.video = Some(0); frame.at = self.durations.get(&self.model.videos[0].file).map_or(0.0, |d| (d * 0.1).min(60.0)); }
+                if let CoverKind::VideoImage { frame } = &mut it.kind { frame.video = Some(0); frame.at = self.media.durations.get(&self.model.videos[0].file).map_or(0.0, |d| (d * 0.1).min(60.0)); }
                 it.layer = active;
                 doc.items_mut().push(it);
                 self.cover_select_only(Some(doc.items().len() - 1));
@@ -250,7 +250,7 @@ impl App {
             }
             if ui.add_enabled(!self.model.videos.is_empty(), egui::Button::new(tr("+ Chapter list"))).on_hover_text(tr("Table of the chapters of a video: number, name and timecode, as on the disc")).clicked() {
                 // la premiere video qui a des chapitres sur le disque
-                let counts: Vec<usize> = self.model.videos.iter().map(|v| v.chapter_list(self.durations.get(&v.file).copied()).len()).collect();
+                let counts: Vec<usize> = self.model.videos.iter().map(|v| v.chapter_list(self.media.durations.get(&v.file).copied()).len()).collect();
                 let v = counts.iter().position(|&c| c > 0).unwrap_or(0);
                 let w = (tw * 0.35).min(90.0);
                 let h = (4.5 * (counts[v] as f64 + 1.0)).clamp(12.0, (th - 20.0).max(12.0));

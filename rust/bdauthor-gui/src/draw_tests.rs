@@ -1,6 +1,7 @@
 //! Dessin de l'interface sans fenetre : chaque onglet et chaque fenetre est dessine quelques images de suite, puis on cherche ses textes.
 use super::*;
 use bdauthor_core::editor::MenuId;
+use bdauthor_core::editor::PageRef;
 
 /// Projet de deux videos dont la duree est deja connue (aucune sonde ffmpeg).
 fn app() -> App {
@@ -9,8 +10,8 @@ fn app() -> App {
         let mut v = VideoEntry::new(f);
         v.title = f.to_uppercase();
         a.model.videos.push(v);
-        a.durations.insert(f.into(), 600.0);
-        a.video_sizes.insert(f.into(), (1080, 25.0));
+        a.media.durations.insert(f.into(), 600.0);
+        a.media.video_sizes.insert(f.into(), (1080, 25.0));
     }
     a.sel = Some(0);
     a.recovery_checked = true;
@@ -53,7 +54,7 @@ fn every_tab_is_drawn() {
     assert_shows(&draw(&mut a), &[tr("Add videos…"), tr("Selected video"), tr("Chapters"), "UN.MP4"]);
     a.mode = Mode::MiseEnPage;
     assert!(!draw(&mut a).is_empty());
-    a.menu = MenuId::Popup;
+    a.ed.menu = MenuId::Popup;
     assert!(!draw(&mut a).is_empty());
     a.mode = Mode::Jaquette;
     assert!(!draw(&mut a).is_empty());
@@ -62,25 +63,25 @@ fn every_tab_is_drawn() {
 #[test]
 fn every_window_is_drawn() {
     let mut a = app();
-    a.show_config = true;
+    a.win.show_config = true;
     assert_shows(&draw(&mut a), &[tr("Theme:"), tr("Hardware acceleration"), tr("Additional fonts folder:"), tr("Clear the cache")]);
-    a.show_config = false;
-    a.show_project = true;
+    a.win.show_config = false;
+    a.win.show_project = true;
     assert_shows(&draw(&mut a), &[tr("Disc title:"), tr("Encoding")]);
-    a.project_tab = 4;
+    a.win.project_tab = 4;
     assert_shows(&draw(&mut a), &[tr("Menu background and music")]);
-    a.show_project = false;
-    a.show_build = true;
-    a.result = Some((true, "resultat".into()));
+    a.win.show_project = false;
+    a.build.open = true;
+    a.build.result = Some((true, "resultat".into()));
     assert_shows(&draw(&mut a), &[tr("Build the disc…"), "resultat"]);
-    a.show_build = false;
-    a.show_about = true;
+    a.build.open = false;
+    a.win.show_about = true;
     assert_shows(&draw(&mut a), &["bdauthor"]);
-    a.show_about = false;
-    a.confirm_quit = true;
+    a.win.show_about = false;
+    a.win.confirm_quit = true;
     assert_shows(&draw(&mut a), &[tr("Quit without saving")]);
-    a.confirm_quit = false;
-    a.confirm_remove = Some(1);
+    a.win.confirm_quit = false;
+    a.win.confirm_remove = Some(1);
     assert_shows(&draw(&mut a), &[tr("Remove the video?")]);
 }
 
@@ -93,7 +94,7 @@ fn every_item_kind_has_its_settings() {
             let mut page = bdauthor_core::editor::starter_popup_page();
             page.items = vec![it];
             bdauthor_core::editor::page_set_mut(&mut a.model.designs, menu).push(page);
-            (a.mode, a.menu, a.cur, a.sel_item) = (Mode::MiseEnPage, menu, Some(PageRef(0)), Some(0));
+            (a.mode, a.ed.menu, a.ed.cur, a.ed.sel_item) = (Mode::MiseEnPage, menu, Some(PageRef(0)), Some(0));
             let before = a.model.designs.clone();
             assert_shows(&draw(&mut a), &[tr("Item"), tr("Alignment and centering"), tr("Width"), tr("Fit")]);
             assert!(a.model.designs == before, "{menu:?} {k} : dessiner ne change pas l'element");
@@ -119,7 +120,7 @@ fn every_cover_item_kind_has_its_settings() {
     for page in [0, 1] {
         for it in &items {
             let mut a = app();
-            (a.mode, a.cover_page, a.cover_sel) = (Mode::Jaquette, page, Some(0));
+            (a.mode, a.cover.page, a.cover.sel) = (Mode::Jaquette, page, Some(0));
             if page == 0 { a.model.cover.items = vec![it.clone()]; } else { a.model.label.items = vec![it.clone()]; }
             let place = if it.line_ends().is_some() { tr("Start X") } else { tr("Place on") };
             assert_shows(&draw(&mut a), &[tr("Name"), tr("Alignment and centering"), place, tr("Fit")]);

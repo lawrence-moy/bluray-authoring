@@ -12,8 +12,8 @@ impl App {
                 ui.menu_button(tr("File"), |ui| self.file_menu(ui, busy));
                 ui.menu_button(tr("Edit"), |ui| self.edit_menu(ui, busy));
                 ui.menu_button(tr("About"), |ui| {
-                    if ui.button(tr("Keyboard shortcuts…")).clicked() { self.show_shortcuts = true; ui.close_menu(); }
-                    if ui.button(tr("About bdauthor…")).clicked() { self.show_about = true; ui.close_menu(); }
+                    if ui.button(tr("Keyboard shortcuts…")).clicked() { self.win.show_shortcuts = true; ui.close_menu(); }
+                    if ui.button(tr("About bdauthor…")).clicked() { self.win.show_about = true; ui.close_menu(); }
                 });
                 ui.separator();
                 ui.selectable_value(&mut self.mode, Mode::Projet, tr("Videos"));
@@ -64,13 +64,13 @@ impl App {
         if r.clicked() {
             ui.close_menu();
             let mut dlg = rfd::FileDialog::new().set_title(tr("Burn an ISO image")).add_filter(tr("ISO image"), &["iso"]);
-            if let Some(d) = self.built_iso.as_ref().and_then(|p| p.parent()) { dlg = dlg.set_directory(d); }
+            if let Some(d) = self.build.iso.as_ref().and_then(|p| p.parent()) { dlg = dlg.set_directory(d); }
             if let Some(f) = dlg.pick_file() {
                 self.notice = match burn::burn(&f) { Ok(()) => tr("Disc image burner opened: choose the drive and start the burning.").to_string(), Err(e) => trf!("Cannot burn: {}", e) };
             }
         }
         ui.separator();
-        if ui.button(tr("Settings…")).clicked() { self.show_config = true; ui.close_menu(); }
+        if ui.button(tr("Settings…")).clicked() { self.win.show_config = true; ui.close_menu(); }
         ui.separator();
         if ui.button(tr("Quit")).clicked() { ui.close_menu(); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
     }
@@ -78,22 +78,22 @@ impl App {
     /// Menu Edition : annuler / retablir (mise en page) et fenetres du projet, de generation et de verification.
     fn edit_menu(&mut self, ui: &mut egui::Ui, busy: bool) {
         let edit = !busy && self.mode == Mode::MiseEnPage;
-        if ui.add_enabled(edit && self.history.can_undo(), egui::Button::new(tr("Undo")).shortcut_text("Ctrl+Z")).clicked() { self.undo_action(); ui.close_menu(); }
-        if ui.add_enabled(edit && self.history.can_redo(), egui::Button::new(tr("Redo")).shortcut_text("Ctrl+Y")).clicked() { self.redo_action(); ui.close_menu(); }
+        if ui.add_enabled(edit && self.ed.history.can_undo(), egui::Button::new(tr("Undo")).shortcut_text("Ctrl+Z")).clicked() { self.undo_action(); ui.close_menu(); }
+        if ui.add_enabled(edit && self.ed.history.can_redo(), egui::Button::new(tr("Redo")).shortcut_text("Ctrl+Y")).clicked() { self.redo_action(); ui.close_menu(); }
         if self.mode != Mode::MiseEnPage {
             ui.label(egui::RichText::new(tr("Applies to the “Layout” tab")).weak());
         }
         ui.separator();
         if ui.button(tr("Project…")).on_hover_text(tr("Disc and encoding, button style, languages, ISO generation")).clicked() {
-            self.show_project = true;
+            self.win.show_project = true;
             ui.close_menu();
         }
         if ui.button(tr("Build the disc")).on_hover_text(tr("Opens the window that builds the disc and shows its log")).clicked() {
-            self.show_build = true;
+            self.build.open = true;
             ui.close_menu();
         }
         if ui.button(tr("Check the menus…")).on_hover_text(tr("Consistency of pages, buttons, videos and returns: unreachable pages, videos never played, loops, arrows, languages")).clicked() {
-            self.show_coherence = true;
+            self.win.show_coherence = true;
             ui.close_menu();
         }
     }

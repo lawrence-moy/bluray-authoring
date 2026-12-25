@@ -21,6 +21,7 @@ mod coherence_ui;
 mod help_ui;
 mod occupancy_ui;
 mod build_ui;
+mod media;
 mod menu_ui;
 mod project_ui;
 mod settings_ui;
@@ -31,8 +32,6 @@ mod draw_tests;
 
 use crate::i18n::{tr, trf};
 use bdauthor_core::check::Kind;
-use bdauthor_core::editor::PageRef;
-use bdauthor_core::history::History;
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_core::ffmpeg::Tools;
 use bdauthor_core::model::{ProjectModel, VideoEntry};
@@ -438,186 +437,25 @@ enum Mode {
 }
 
 struct App {
+    ed: editor_ui::EditorUi,
+    cover: cover_ui::CoverUi,
+    build: build_ui::BuildUi,
+    media: media::Media,
+    win: windows_ui::Windows,
     mode: Mode,
-    // editeur de mise en page
-    cur: Option<PageRef>,
-    /// menu montre dans l'editeur : principal, pop-up commun, ou pop-up d'une video
-    menu: bdauthor_core::editor::MenuId,
-    /// video sur laquelle l'apercu du menu pop-up est pose
-    popup_preview: usize,
-    history: History<bdauthor_core::design::Designs>,
     t0: std::time::Instant,
-    last_preview: std::time::Instant,
-    /// duree du dernier rendu d'apercu (ms)
-    render_ms: f32,
     cfg: Config,
-    show_config: bool,
-    /// onglet des reglages (0 : general, 1 : editeur de page)
-    config_tab: u8,
-    /// fenetre « Projet » (onglets General, Style des boutons, Langues)
-    show_project: bool,
-    /// onglet affiche de la fenetre Projet : 0 General, 1 Style des boutons, 2 Langues
-    project_tab: u8,
-    /// element montre selectionne dans l'apercu courant
-    preview_sel: Option<usize>,
-    /// etat « active » montre dans l'apercu courant
-    preview_act: bool,
-    /// image du halo anime montree dans l'apercu (simulation)
-    preview_pulse: usize,
-    /// pas des animations de l'etat normal montre dans l'apercu (+ 1 ; 0 : images fixes)
-    preview_nstep: usize,
-    /// apercu de l'animation personnalisee de l'element selectionne (hors simulation)
-    anim_preview: bool,
-    /// depart de l'animation de l'apercu : (element selectionne, apercu actif, simulation) et instant ; relancee a chaque nouvelle selection
-    anim_key: (Option<usize>, bool, bool, bool),
-    anim_t0: std::time::Instant,
-    /// simulation de la telecommande en cours
-    sim: Option<sim_ui::Sim>,
-    sel_item: Option<usize>,
-    /// autres elements selectionnes avec `sel_item` (Maj+clic) : deplaces et alignes ensemble
-    extra_sel: Vec<usize>,
-    /// presse-papiers des widgets (copier / couper / coller, y compris d'une page a l'autre)
-    clipboard: Vec<bdauthor_core::design::Item>,
-    clip_from: Option<PageRef>,
-    /// le presse-papiers vient d'un « couper » : les widgets collés gardent leur nom
-    clip_cut: bool,
-    /// onglet Jaquette : element selectionne, texture de l'apercu, compteurs de modification / de rendu
-    cover_sel: Option<usize>,
-    /// elements selectionnes en plus de cover_sel (selection multiple)
-    cover_extra: Vec<usize>,
-    /// rectangle de selection en cours : point de depart (mm) et selection de base
-    cover_marquee: Option<((f64, f64), Vec<usize>)>,
-    /// presse-papiers des elements de jaquette (partage jaquette / etiquette)
-    cover_clip: Vec<bdauthor_core::cover::CoverItem>,
-    cover_paste_n: usize,
-    /// aimantation et zone de securite
-    cover_snap: bool,
-    /// grille d'aimantation de la jaquette (pas en mm)
-    cover_grid: bool,
-    cover_grid_mm: f64,
-    cover_safe: bool,
     /// sauvegarde automatique : dernier essai, derniere reussite, sauvegarde proposee a la restauration
     autosave_t: std::time::Instant,
     autosave_ok: Option<std::time::Instant>,
     restore_offer: Option<PathBuf>,
-    /// video dont le retrait attend la confirmation de l'utilisateur
-    confirm_remove: Option<usize>,
-    /// fenetre « Quitter sans enregistrer ? » ; `quit_ok` : la fermeture est confirmee
-    confirm_quit: bool,
-    quit_ok: bool,
-    show_about: bool,
-    show_shortcuts: bool,
-    /// fenetre « Generer le disque » (journal de construction)
-    show_build: bool,
-    /// fenetre « Verifier les menus » : ouverte, filtre de gravite, constat choisi
-    show_coherence: bool,
-    coherence_filter: Option<bdauthor_core::coherence::Severity>,
-    coherence_sel: Option<usize>,
-    /// construction : avancement detaille de ffmpeg et heure de depart (temps ecoule, fin estimee)
-    ffmpeg_detail: Option<bdauthor_core::ffmpeg::FfmpegProgress>,
-    build_t0: Option<std::time::Instant>,
     recovery_checked: bool,
-    /// fenetre d'apercu du rendu d'une piste de sous-titres
-    sub_preview: Option<subs_ui::SubPreview>,
-    /// fenetre d'ecoute d'une piste audio
-    audio_preview: Option<audio_ui::AudioPreview>,
-    /// editeur de chapitres ouvert (une video a la fois) et demande d'ouverture (rang de la video)
-    chapter_editor: Option<chapters_ui::ChapterEditor>,
-    chapter_request: Option<usize>,
-    /// selecteur d'image d'un widget « Image de la video » : (page, element)
-    frame_picker: Option<frame_ui::FramePicker>,
-    frame_request: Option<(usize, usize, bdauthor_core::editor::MenuId)>,
-    /// image de video d'un element de la jaquette (0) ou de l'etiquette (1) a choisir : (feuille, element)
-    cover_frame_request: Option<(usize, usize)>,
-    /// texte edite directement sur l'apercu de la feuille (double clic)
-    cover_text_edit: Option<cover_ui::SheetTextEdit>,
-    cover_frames: cover_ui::CoverFrames,
-    /// video dont on choisit la vignette alternative (meme fenetre que le selecteur d'image)
-    thumb_request: Option<usize>,
-    /// images entieres des videos (widget « Image de la video »), par (fichier, instant en ms)
-    frames: HashMap<(String, i64), Arc<RgbaImage>>,
-    cover_tex: Option<egui::TextureHandle>,
-    cover_gen: u64,
-    cover_seen: u64,
-    /// 0 : jaquette, 1 : etiquette de disque
-    cover_page: u8,
-    /// calque actif (recoit les nouveaux elements)
-    cover_layer: usize,
-    /// vue de la jaquette : zoom (1 = feuille entiere), decalage, deplacement en cours, regles en pouces, finesse (dpi) de l'apercu
-    cover_zoom: f32,
-    cover_pan: egui::Vec2,
-    cover_panning: bool,
-    cover_inch: bool,
-    /// export PNG / TIFF rogne au format fini
-    cover_png_trim: bool,
-    /// epreuvage a l'ecran : apercu dans les couleurs d'impression CMJN
-    cover_proof: bool,
-    /// couleurs d'impression preparees (profil lu, conversions precalculees) : (cle reglage + date du fichier, resultat)
-    cover_print_cache: Option<(String, Result<(bdauthor_core::icc::ColorOut, Option<std::sync::Arc<bdauthor_core::icc::Proof>>), String>)>,
-    cover_tex_dpi: u32,
-    /// calques replies dans la liste, calque en cours de renommage
-    cover_closed: HashSet<usize>,
-    cover_layer_edit: Option<(usize, String)>,
-    /// historique annuler / refaire de (jaquette, etiquette)
-    cover_hist: Option<History<(bdauthor_core::cover::Cover, bdauthor_core::cover::DiscLabel)>>,
-    /// redimensionnement / deplacement a la souris en cours
-    cover_drag: Option<cover_ui::CoverDrag>,
-    /// export PDF en arriere-plan : message final
-    cover_export_rx: Option<Receiver<String>>,
-    /// valeurs des champs automatiques utilisees pour l'apercu
-    cover_vars_seen: std::collections::BTreeMap<String, String>,
-    /// vue de l'apercu : zoom (1 = page entiere), decalage en pixels, page a laquelle elle se rapporte, deplacement en cours
-    view_zoom: f32,
-    view_pan: egui::Vec2,
-    view_page: Option<PageRef>,
-    view_panning: bool,
-    paste_n: i32,
-    /// rectangle de selection en cours (depart sur le plan, selection de depart si Maj)
-    marquee: Option<((f32, f32), Vec<usize>)>,
-    /// calque ou vont les nouveaux elements (identifiant ; 0 : celui de l'element selectionne, sinon le premier plan)
-    active_layer: u32,
-    /// calque en cours de renommage : (page, identifiant, nom saisi)
-    layer_edit: Option<(usize, u32, String)>,
-    /// pages depliees (true) ou repliees (false) dans l'arborescence ; absente : repliee
-    tree_pages: HashMap<usize, bool>,
-    /// calques replies : (page, identifiant)
-    tree_layers_closed: HashSet<(usize, u32)>,
-    /// page en cours de renommage : (indice, nom saisi)
-    page_edit: Option<(usize, String)>,
-    drag: Option<editor_ui::DragState>,
-    snap: bool,
-    /// pas de l'aimantation a la grille, en pixels
-    snap_px: i32,
-    /// aimantation aux bords et centres de l'ecran et des autres elements (Alt : desactivee le temps du geste)
-    guide_snap: bool,
-    edit_gen: u64,
-    preview_gen: u64,
-    preview_tex: Option<egui::TextureHandle>,
-    base_cache: Option<(PathBuf, RgbaImage)>,
-    durations: HashMap<String, f64>,
-    /// videos dont la duree n'a pas pu etre lue (fichier absent ou illisible)
-    probe_failed: HashSet<String>,
-    /// (hauteur, cadence) de chaque video sondee
-    video_sizes: HashMap<String, (u32, f64)>,
-    sub_probes: subs_ui::Probes,
-    audio_probes: audio_ui::AudioProbes,
-    thumbs: HashMap<(String, i64), Arc<RgbaImage>>,
-    requested: HashSet<String>,
-    worker: Option<editor_ui::Worker>,
     renderer: Result<FontRenderer, String>,
     model: ProjectModel,
     path: Option<PathBuf>,
     dirty: bool,
     sel: Option<usize>,
-    log: Vec<String>,
-    progress: f32,
-    rx: Option<Receiver<Msg>>,
-    cancel: Arc<AtomicBool>,
-    result: Option<(bool, String)>,
     notice: String,
-    /// image ISO de la derniere generation, et resultat du dernier envoi au graveur
-    built_iso: Option<PathBuf>,
-    burn_msg: Option<(bool, String)>,
     /// apparence appliquee a l'interface (theme, taille)
     applied_look: Option<(String, f32)>,
 }
@@ -625,9 +463,26 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         App {
-            mode: Mode::Projet, cur: None, menu: bdauthor_core::editor::MenuId::Main, popup_preview: 0, history: History::default(), t0: std::time::Instant::now(), last_preview: std::time::Instant::now(), render_ms: 0.0, cfg: Config::load(), show_config: false, config_tab: 0, show_project: false, project_tab: 0, preview_sel: None, preview_act: false, preview_pulse: 0, preview_nstep: 0, anim_preview: false, anim_key: (None, false, false, false), anim_t0: std::time::Instant::now(), sim: None, sel_item: None, extra_sel: Vec::new(), clipboard: Vec::new(), clip_from: None, clip_cut: false, cover_sel: None, cover_extra: Vec::new(), cover_marquee: None, cover_clip: Vec::new(), cover_paste_n: 0, cover_snap: true, cover_grid: false, cover_grid_mm: 5.0, cover_safe: false, autosave_t: std::time::Instant::now(), autosave_ok: None, restore_offer: None, confirm_remove: None, confirm_quit: false, quit_ok: false, show_about: false, show_shortcuts: false, show_build: false, show_coherence: false, coherence_filter: None, coherence_sel: None, ffmpeg_detail: None, build_t0: None, recovery_checked: false, sub_preview: None, audio_preview: None, chapter_editor: None, chapter_request: None, frame_picker: None, frame_request: None, cover_frame_request: None, cover_text_edit: None, cover_frames: Default::default(), thumb_request: None, frames: HashMap::new(), cover_tex: None, cover_gen: 1, cover_seen: 0, cover_page: 0, cover_layer: 0, cover_zoom: 1.0, cover_pan: egui::Vec2::ZERO, cover_panning: false, cover_inch: false, cover_png_trim: false, cover_proof: false, cover_print_cache: None, cover_tex_dpi: 0, cover_closed: HashSet::new(), cover_layer_edit: None, cover_hist: None, cover_drag: None, cover_export_rx: None, cover_vars_seen: Default::default(), view_zoom: 1.0, view_pan: egui::Vec2::ZERO, view_page: None, view_panning: false, paste_n: 0, marquee: None, active_layer: 0, layer_edit: None, page_edit: None, tree_pages: HashMap::new(), tree_layers_closed: HashSet::new(), drag: None, snap: true, snap_px: 10, guide_snap: true, edit_gen: 1, preview_gen: 0, preview_tex: None, base_cache: None,
-            durations: HashMap::new(), probe_failed: HashSet::new(), video_sizes: HashMap::new(), sub_probes: HashMap::new(), audio_probes: HashMap::new(), thumbs: HashMap::new(), requested: HashSet::new(), worker: None, renderer: FontRenderer::new(),
-            model: ProjectModel::default(), path: None, dirty: false, sel: None, log: vec![], progress: 0.0, rx: None, cancel: Arc::new(AtomicBool::new(false)), result: None, notice: String::new(), built_iso: None, burn_msg: None, applied_look: None }
+            ed: Default::default(),
+            cover: Default::default(),
+            build: Default::default(),
+            media: Default::default(),
+            win: Default::default(),
+            mode: Mode::Projet,
+            t0: std::time::Instant::now(),
+            cfg: Config::load(),
+            autosave_t: std::time::Instant::now(),
+            autosave_ok: None,
+            restore_offer: None,
+            recovery_checked: false,
+            renderer: FontRenderer::new(),
+            model: ProjectModel::default(),
+            path: None,
+            dirty: false,
+            sel: None,
+            notice: String::new(),
+            applied_look: None,
+        }
     }
 }
 
@@ -643,29 +498,29 @@ fn duration_text(t: f64) -> String {
 
 impl App {
     fn running(&self) -> bool {
-        self.rx.is_some()
+        self.build.rx.is_some()
     }
 
     fn new_project(&mut self) {
-        let worker = self.worker.take();
+        let worker = self.media.worker.take();
         *self = App::default();
-        self.worker = worker;
+        self.media.worker = worker;
     }
 
     fn reset_editor(&mut self) {
         // les videos ont pu changer de rang : retour au modele commun
-        if matches!(self.menu, bdauthor_core::editor::MenuId::PopupOf(_)) { self.menu = bdauthor_core::editor::MenuId::Popup; }
-        self.cur = None;
-        self.sel_item = None;
-        self.extra_sel.clear();
-        self.drag = None;
-        self.cover_hist = None;
-        self.cover_sel = None;
-        self.cover_extra.clear();
-        self.cover_gen += 1;
-        self.edit_gen += 1;
-        self.base_cache = None;
-        self.history.reset(&self.model.designs);
+        if matches!(self.ed.menu, bdauthor_core::editor::MenuId::PopupOf(_)) { self.ed.menu = bdauthor_core::editor::MenuId::Popup; }
+        self.ed.cur = None;
+        self.ed.sel_item = None;
+        self.ed.extra_sel.clear();
+        self.ed.drag = None;
+        self.cover.hist = None;
+        self.cover.sel = None;
+        self.cover.extra.clear();
+        self.cover.edit_gen += 1;
+        self.ed.edit_gen += 1;
+        self.ed.base_cache = None;
+        self.ed.history.reset(&self.model.designs);
     }
 
     /// Sauvegarde automatique : seulement si le projet a change, hors geste a la souris ; ne touche jamais au fichier du projet.
@@ -801,8 +656,8 @@ impl App {
         if self.running() {
             return;
         }
-        self.result = None;
-        self.show_build = true;
+        self.build.result = None;
+        self.build.open = true;
         if !self.save(false) {
             return;
         }
@@ -810,7 +665,7 @@ impl App {
         let base = project.parent().map(Path::to_path_buf).unwrap_or_default();
         let problems = self.model.validate(&base);
         if !problems.is_empty() {
-            self.result = Some((false, trf!("Fix this first:\n- {}", problems.join("\n- "))));
+            self.build.result = Some((false, trf!("Fix this first:\n- {}", problems.join("\n- "))));
             return;
         }
         // destination : dossier, image, ou les deux (reglages de l'onglet « Génération ISO »)
@@ -832,20 +687,20 @@ impl App {
                 };
                 match temp_build_dir(&iso) {
                     Ok(d) => (d, Some(iso)),
-                    Err(e) => { self.result = Some((false, trf!("Failed: {}", e))); return; }
+                    Err(e) => { self.build.result = Some((false, trf!("Failed: {}", e))); return; }
                 }
             }
         };
-        self.log.clear();
-        self.progress = 0.0;
-        self.ffmpeg_detail = None;
-        self.build_t0 = Some(std::time::Instant::now());
-        self.built_iso = iso_path.clone();
-        self.burn_msg = None;
-        self.cancel = Arc::new(AtomicBool::new(false));
+        self.build.log.clear();
+        self.build.progress = 0.0;
+        self.build.ffmpeg_detail = None;
+        self.build.t0 = Some(std::time::Instant::now());
+        self.build.iso = iso_path.clone();
+        self.build.burn_msg = None;
+        self.build.cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
-        self.rx = Some(rx);
-        let (cancel, ctx) = (self.cancel.clone(), ctx.clone());
+        self.build.rx = Some(rx);
+        let (cancel, ctx) = (self.build.cancel.clone(), ctx.clone());
         let log_commands = self.cfg.log_ffmpeg;
         let (video_encoder, encoder_interlaced) = hwenc_ui::chosen(&self.cfg.video_encoder, &self.cfg.hw_detection);
         // verificateur de coherence des menus : ses erreurs et avertissements en tete du journal (sans bloquer)
@@ -908,22 +763,22 @@ impl App {
 
     fn poll(&mut self) {
         let mut done = false;
-        if let Some(rx) = &self.rx {
+        if let Some(rx) = &self.build.rx {
             for m in pending(rx) {
                 match m {
-                    Msg::Log(l) => self.log.push(l),
-                    Msg::Progress(p) => self.progress = p as f32,
-                    Msg::Detail(d) => self.ffmpeg_detail = Some(d),
+                    Msg::Log(l) => self.build.log.push(l),
+                    Msg::Progress(p) => self.build.progress = p as f32,
+                    Msg::Detail(d) => self.build.ffmpeg_detail = Some(d),
                     Msg::Done(r) => {
-                        self.ffmpeg_detail = None;
-                        self.result = Some(r.unwrap_or_else(|e| (false, e.message())));
+                        self.build.ffmpeg_detail = None;
+                        self.build.result = Some(r.unwrap_or_else(|e| (false, e.message())));
                         done = true;
                     }
                 }
             }
         }
         if done {
-            self.rx = None;
+            self.build.rx = None;
         }
     }
 
@@ -955,8 +810,8 @@ impl App {
         window_capture(ctx);
         self.apply_look(ctx);
         self.poll();
-        if self.worker.is_none() {
-            self.worker = Some(editor_ui::Worker::start(ctx.clone()));
+        if self.media.worker.is_none() {
+            self.media.worker = Some(editor_ui::Worker::start(ctx.clone()));
         }
         self.poll_worker();
         self.history_step(ctx);
@@ -969,14 +824,14 @@ impl App {
         }
         let busy = self.running();
         // fermeture de la fenetre (croix ou Fichier > Quitter) : confirmation si le projet n'est pas enregistre ou si une construction tourne
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok && (self.dirty || busy) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.win.quit_ok && (self.dirty || busy) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_quit = true;
+            self.win.confirm_quit = true;
         }
-        if self.confirm_quit { self.quit_window(ctx, busy); }
+        if self.win.confirm_quit { self.quit_window(ctx, busy); }
         self.coherence_window(ctx);
-        if self.show_shortcuts { help_ui::shortcuts_window(ctx, &mut self.show_shortcuts); }
-        if self.show_about { self.about_window(ctx); }
+        if self.win.show_shortcuts { help_ui::shortcuts_window(ctx, &mut self.win.show_shortcuts); }
+        if self.win.show_about { self.about_window(ctx); }
         // vignettes liees a un chapitre : elles suivent l'instant du chapitre (et se detachent si le chapitre disparait)
         if self.model.sync_chapters() { self.dirty = true; self.bump(); }
         // durees des videos (affichees dans la liste) : sondees une fois, en tache de fond
@@ -985,9 +840,9 @@ impl App {
         self.tool_windows(ctx);
         self.settings_window(ctx);
         if hwenc_ui::bench_open() { self.bench_window(ctx); }
-        if self.show_project { self.project_window(ctx, busy); }
+        if self.win.show_project { self.project_window(ctx, busy); }
         self.top_bar(ctx, busy);
-        if self.show_build { self.build_window(ctx, busy); }
+        if self.build.open { self.build_window(ctx, busy); }
         match self.mode {
             Mode::Jaquette => self.cover_screen(ctx, busy),
             Mode::MiseEnPage => self.layout_screen(ctx, busy),

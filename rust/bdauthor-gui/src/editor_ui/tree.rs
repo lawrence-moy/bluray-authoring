@@ -4,7 +4,7 @@ use super::*;
 impl App {
     /// Page depliee dans l'arborescence ? (repliee tant qu'on ne l'a pas depliee avec +, meme affichee)
     fn page_open(&self, k: usize) -> bool {
-        self.tree_pages.get(&k).copied().unwrap_or(false)
+        self.ed.tree_pages.get(&k).copied().unwrap_or(false)
     }
 
     /// Pages du menu, et sous chaque page depliee ses calques et ses elements (du premier plan, en haut, a l'arriere-plan).
@@ -18,13 +18,13 @@ impl App {
         }
         // menu edite : le menu principal ou le menu pop-up (affiche pendant la lecture)
         ui.horizontal(|ui| {
-            let mut on = self.menu.is_popup();
+            let mut on = self.ed.menu.is_popup();
             ui.selectable_value(&mut on, false, tr("Main menu")).on_hover_text(tr("Pages shown when the disc opens and by the TOP MENU key"));
             ui.selectable_value(&mut on, true, tr("Pop-up menu")).on_hover_text(tr("Menu shown over the video being played (POP UP MENU key), without stopping it"));
-            if on != self.menu.is_popup() { self.set_menu(if on { MenuId::Popup } else { MenuId::Main }); }
+            if on != self.ed.menu.is_popup() { self.set_menu(if on { MenuId::Popup } else { MenuId::Main }); }
         });
-        if self.menu.is_popup() { self.popup_model_ui(ui); }
-        let (menu, popup) = (self.menu, self.menu.is_popup());
+        if self.ed.menu.is_popup() { self.popup_model_ui(ui); }
+        let (menu, popup) = (self.ed.menu, self.ed.menu.is_popup());
         if popup && bdauthor_core::editor::page_set(&self.model.designs, menu).is_empty() {
             ui.label(tr("No pop-up menu: create it from the preview area."));
             return;
@@ -35,19 +35,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("+ Page")).on_hover_text(tr("Adds a blank page at the end")).clicked() {
                 let f = bdauthor_core::editor::add_page_in(&mut self.model, menu);
-                self.cur = Some(PageRef(f));
-                self.sel_item = None;
+                self.ed.cur = Some(PageRef(f));
+                self.ed.sel_item = None;
                 self.bump();
             }
             if cur_k.is_some() && ui.button(tr("+ Layer")).on_hover_text(tr("New layer in the foreground of the displayed page; new items go into the active layer")).clicked() {
                 op = Some(LayerOp::Add);
             }
             if ui.small_button(tr("+ all")).on_hover_text(tr("Expand all pages and layers")).clicked() {
-                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, menu).len() { self.tree_pages.insert(k, true); }
-                self.tree_layers_closed.clear();
+                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, menu).len() { self.ed.tree_pages.insert(k, true); }
+                self.ed.tree_layers_closed.clear();
             }
             if ui.small_button(tr("− all")).on_hover_text(tr("Collapse all pages")).clicked() {
-                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, menu).len() { self.tree_pages.insert(k, false); }
+                for k in 0..bdauthor_core::editor::page_set(&self.model.designs, menu).len() { self.ed.tree_pages.insert(k, false); }
             }
         });
         let np = bdauthor_core::editor::page_set(&self.model.designs, menu).len();
@@ -82,9 +82,9 @@ impl App {
                         let _ = ui.dnd_drag_source(egui::Id::new(("page", k)), DragRow::Page(k), |ui| ui.label(egui::RichText::new("☰").strong().size(ICON)))
                             .response.on_hover_text(tr("Drag to change the order of the pages"));
                         if ui.small_button(ico(pm(opened[k]))).on_hover_text(if opened[k] { tr("Collapse the page") } else { tr("Expand the page") }).clicked() { toggle_page = Some(k); }
-                        let editing = matches!(&self.page_edit, Some((e, _)) if *e == k);
+                        let editing = matches!(&self.ed.page_edit, Some((e, _)) if *e == k);
                         if editing {
-                            if let Some((_, text)) = &mut self.page_edit {
+                            if let Some((_, text)) = &mut self.ed.page_edit {
                                 let te = ui.add(egui::TextEdit::singleline(text).desired_width(150.0));
                                 if !te.has_focus() && !te.lost_focus() { te.request_focus(); }
                                 if te.lost_focus() { page_edit_done = true; }
@@ -94,14 +94,14 @@ impl App {
                             let label = egui::RichText::new(format!("{}. {}{home}", k + 1, names[k])).strong();
                             let resp = ui.selectable_label(shown, label).on_hover_text(tr("Show the page (+ to expand its content). Double-click: rename. 🏠: home page"));
                             if resp.clicked() { pick_page = Some(k); }
-                            if resp.double_clicked() { self.page_edit = Some((k, all[k].name.clone())); }
+                            if resp.double_clicked() { self.ed.page_edit = Some((k, all[k].name.clone())); }
                             // icones alignees a droite (de la droite vers la gauche : corbeille, puis crayon)
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let _ = ui.menu_button(ico("🗑"), |ui| {
                                     ui.label(tr("Links that led to this page will have to be chosen again."));
                                     if ui.button(tr("Delete the page")).clicked() { op = Some(LayerOp::PageDelete(k)); ui.close_menu(); }
                                 }).response.on_hover_text(tr("Delete the page"));
-                                if ui.small_button(ico("✏")).on_hover_text(tr("Rename the page")).clicked() { self.page_edit = Some((k, all[k].name.clone())); }
+                                if ui.small_button(ico("✏")).on_hover_text(tr("Rename the page")).clicked() { self.ed.page_edit = Some((k, all[k].name.clone())); }
                             });
                         }
                     }).response;
@@ -118,15 +118,15 @@ impl App {
                         let mut layer_open = true;
                         if layered {
                             let l = d.layers[pos].clone();
-                            layer_open = !self.tree_layers_closed.contains(&(k, l.id));
+                            layer_open = !self.ed.tree_layers_closed.contains(&(k, l.id));
                             let r = ui.horizontal(|ui| {
                                 ui.add_space(18.0);
                                 let _ = ui.dnd_drag_source(egui::Id::new(("calque", k, l.id)), DragRow::Layer(k, pos), |ui| ui.label(egui::RichText::new("☰").strong().size(ICON)))
                                     .response.on_hover_text(tr("Drag to move the layer (with its items), or drop it on another page"));
                                 if ui.small_button(ico(pm(layer_open))).on_hover_text(if layer_open { tr("Collapse the layer") } else { tr("Expand the layer") }).clicked() { toggle_layer = Some((k, l.id)); }
-                                let editing = matches!(&self.layer_edit, Some((ep, eid, _)) if *ep == k && *eid == l.id);
+                                let editing = matches!(&self.ed.layer_edit, Some((ep, eid, _)) if *ep == k && *eid == l.id);
                                 if editing {
-                                    if let Some((_, _, text)) = &mut self.layer_edit {
+                                    if let Some((_, _, text)) = &mut self.ed.layer_edit {
                                         let te = ui.add(egui::TextEdit::singleline(text).desired_width(130.0));
                                         if !te.has_focus() && !te.lost_focus() { te.request_focus(); }
                                         if te.lost_focus() { edit_done = true; }
@@ -135,7 +135,7 @@ impl App {
                                     let n = d.layer_range(pos).len();
                                     let resp = ui.selectable_label(shown && active == l.id, egui::RichText::new(format!("{}  ({n})", l.name))).on_hover_text(tr("Active layer: receives new items. Double-click: rename"));
                                     if resp.clicked() { activate = Some((k, l.id)); }
-                                    if resp.double_clicked() { self.layer_edit = Some((k, l.id, l.name.clone())); }
+                                    if resp.double_clicked() { self.ed.layer_edit = Some((k, l.id, l.name.clone())); }
                                 }
                                 // icones alignees a droite (de la droite vers la gauche : corbeille, crayon, cadenas, oeil)
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -144,7 +144,7 @@ impl App {
                                             if ui.button(tr("Delete the layer (its items go to the neighboring layer)")).clicked() { op = Some(LayerOp::Remove(k, l.id, true)); ui.close_menu(); }
                                             if ui.button(tr("Delete the layer and its items")).clicked() { op = Some(LayerOp::Remove(k, l.id, false)); ui.close_menu(); }
                                         }).response.on_hover_text(tr("Delete the layer"));
-                                        if ui.small_button(ico("✏")).on_hover_text(tr("Rename the layer")).clicked() { self.layer_edit = Some((k, l.id, l.name.clone())); }
+                                        if ui.small_button(ico("✏")).on_hover_text(tr("Rename the layer")).clicked() { self.ed.layer_edit = Some((k, l.id, l.name.clone())); }
                                     }
                                     if ui.small_button(ico(if l.locked { "🔒" } else { "🔓" })).on_hover_text(if l.locked { tr("Locked: its items can no longer be selected in the preview; unlock") } else { tr("Lock (no more selection or moving in the preview)") }).clicked() { op = Some(LayerOp::Locked(k, l.id)); }
                                     if ui.small_button(if l.hidden { ico("👁").strikethrough().weak() } else { ico("👁") }).on_hover_text(if l.hidden { tr("Layer hidden in the preview (it stays on the disc): show") } else { tr("Hide in the preview (the layer stays on the disc)") }).clicked() { op = Some(LayerOp::Hidden(k, l.id)); }
@@ -171,7 +171,7 @@ impl App {
                                 ui.add_space(indent);
                                 let _ = ui.dnd_drag_source(egui::Id::new(("element", k, i)), DragRow::Item(k, i), |ui| ui.label(egui::RichText::new("☰").weak().size(ICON)))
                                     .response.on_hover_text(tr("Drag to change the order or the layer, or drop on another page"));
-                                let lr = ui.selectable_label(shown && self.sel_item == Some(i), egui::RichText::new(what).color(col));
+                                let lr = ui.selectable_label(shown && self.ed.sel_item == Some(i), egui::RichText::new(what).color(col));
                                 if lr.clicked() || lr.secondary_clicked() { pick = Some((k, i)); }
                                 lr.context_menu(|ui| if let Some(dup) = item_menu(ui) { item_act = Some((k, i, dup)); });
                             }).response;
@@ -283,71 +283,71 @@ impl App {
         });
 
         // ---- application des changements
-        if let Some(k) = toggle_page { let o = opened[k]; self.tree_pages.insert(k, !o); }
-        if let Some(key) = toggle_layer { if !self.tree_layers_closed.remove(&key) { self.tree_layers_closed.insert(key); } }
+        if let Some(k) = toggle_page { let o = opened[k]; self.ed.tree_pages.insert(k, !o); }
+        if let Some(key) = toggle_layer { if !self.ed.tree_layers_closed.remove(&key) { self.ed.tree_layers_closed.insert(key); } }
         if page_edit_done {
-            if let Some((k, name)) = self.page_edit.take() { op = Some(LayerOp::PageRename(k, name.trim().to_string())); }
+            if let Some((k, name)) = self.ed.page_edit.take() { op = Some(LayerOp::PageRename(k, name.trim().to_string())); }
         }
         if edit_done {
-            if let Some((k, id, name)) = self.layer_edit.take() {
+            if let Some((k, id, name)) = self.ed.layer_edit.take() {
                 let name = name.trim().to_string();
                 if !name.is_empty() { op = Some(LayerOp::Rename(k, id, name)); }
             }
         }
         let show = |me: &mut Self, k: usize| {
-            if me.cur != Some(PageRef(k)) {
-                me.cur = Some(PageRef(k));
-                me.sel_item = None;
-                me.drag = None;
-                me.edit_gen += 1;
+            if me.ed.cur != Some(PageRef(k)) {
+                me.ed.cur = Some(PageRef(k));
+                me.ed.sel_item = None;
+                me.ed.drag = None;
+                me.ed.edit_gen += 1;
             }
         };
         if let Some(k) = pick_page { show(self, k); }
-        if let Some((k, id)) = activate { show(self, k); self.active_layer = id; }
+        if let Some((k, id)) = activate { show(self, k); self.ed.active_layer = id; }
         if let Some((k, i)) = pick {
             show(self, k);
-            self.sel_item = Some(i);
-            if let Some(it) = all.get(k).and_then(|d| d.items.get(i)) { if it.layer != 0 { self.active_layer = it.layer; } }
+            self.ed.sel_item = Some(i);
+            if let Some(it) = all.get(k).and_then(|d| d.items.get(i)) { if it.layer != 0 { self.ed.active_layer = it.layer; } }
         }
         if let Some((k, i, dup)) = item_act {
             show(self, k);
             if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k) {
-                self.sel_item = item_edit(dm, i, dup);
+                self.ed.sel_item = item_edit(dm, i, dup);
                 self.bump();
             }
             return;
         }
         let Some(op) = op else { return };
         // la page affichee apres l'operation (indice susceptible de changer)
-        let cur_now = match self.cur { Some(PageRef(k)) => Some(k), None => None };
+        let cur_now = match self.ed.cur { Some(PageRef(k)) => Some(k), None => None };
         match op {
             LayerOp::Add => {
-                if let Some(dm) = cur_k.and_then(|k| bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k)) { self.active_layer = add_layer(dm); }
+                if let Some(dm) = cur_k.and_then(|k| bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k)) { self.ed.active_layer = add_layer(dm); }
                 // la page se deplie pour montrer le nouveau calque
-                if let Some(k) = cur_k { self.tree_pages.insert(k, true); }
+                if let Some(k) = cur_k { self.ed.tree_pages.insert(k, true); }
             }
             LayerOp::PageRename(k, name) => {
                 if let Some(p) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k) { p.name = name; }
-                self.edit_gen += 1;
+                self.ed.edit_gen += 1;
             }
             LayerOp::PageDelete(k) => {
                 if let Some(pi) = self.pages().into_iter().find(|p| p.r == PageRef(k)) { pi.remove_design(&mut self.model.designs); }
                 if let Some(ck) = cur_now {
-                    if ck == k { self.sel_item = None; }
-                    self.cur = Some(PageRef(if ck > k || (ck == k && k > 0) { ck - 1 } else { ck }));
+                    if ck == k { self.ed.sel_item = None; }
+                    self.ed.cur = Some(PageRef(if ck > k || (ck == k && k > 0) { ck - 1 } else { ck }));
                 }
                 // etats replie / deplie : indices decales
-                self.tree_pages = self.tree_pages.iter().filter(|e| *e.0 != k).map(|(&p, &o)| (if p > k { p - 1 } else { p }, o)).collect();
-                self.tree_layers_closed = self.tree_layers_closed.iter().filter(|e| e.0 != k).map(|&(p, l)| (if p > k { p - 1 } else { p }, l)).collect();
-                self.edit_gen += 1;
+                self.ed.tree_pages = self.ed.tree_pages.iter().filter(|e| *e.0 != k).map(|(&p, &o)| (if p > k { p - 1 } else { p }, o)).collect();
+                self.ed.tree_layers_closed = self.ed.tree_layers_closed.iter().filter(|e| e.0 != k).map(|&(p, l)| (if p > k { p - 1 } else { p }, l)).collect();
+                self.ed.edit_gen += 1;
             }
             LayerOp::PageMove { from, to } => {
                 bdauthor_core::editor::with_page_set(&mut self.model.designs, menu, |d| bdauthor_core::editor::move_page_in(d, from, to));
                 let map = |c: usize| if c == from { to } else if from < to && c > from && c <= to { c - 1 } else if to < from && c >= to && c < from { c + 1 } else { c };
-                if let Some(ck) = cur_now { self.cur = Some(PageRef(map(ck))); }
-                self.tree_pages = self.tree_pages.iter().map(|(&p, &o)| (map(p), o)).collect();
-                self.tree_layers_closed = self.tree_layers_closed.iter().map(|&(p, l)| (map(p), l)).collect();
-                self.edit_gen += 1;
+                if let Some(ck) = cur_now { self.ed.cur = Some(PageRef(map(ck))); }
+                self.ed.tree_pages = self.ed.tree_pages.iter().map(|(&p, &o)| (map(p), o)).collect();
+                self.ed.tree_layers_closed = self.ed.tree_layers_closed.iter().map(|&(p, l)| (map(p), l)).collect();
+                self.ed.edit_gen += 1;
             }
             LayerOp::Transfer { what, to, copy } => {
                 let p = what.page();
@@ -360,14 +360,14 @@ impl App {
                     DragRow::Page(_) => false,
                 };
                 if !done { return; }
-                if !copy && cur_now == Some(p) { self.sel_item = None; }
-                self.tree_pages.insert(to, true);
+                if !copy && cur_now == Some(p) { self.ed.sel_item = None; }
+                self.ed.tree_pages.insert(to, true);
                 self.notice = trf!("{} to page “{}”.", if copy { tr("Copied") } else { tr("Moved") }, names.get(to).cloned().unwrap_or_default());
             }
             LayerOp::Remove(k, id, keep) => {
                 if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k) {
                     remove_layer(dm, id, keep);
-                    if cur_now == Some(k) { self.sel_item = None; }
+                    if cur_now == Some(k) { self.ed.sel_item = None; }
                 }
             }
             LayerOp::Hidden(k, id) => if let Some(l) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(k).and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) { l.hidden = !l.hidden; },
@@ -377,18 +377,18 @@ impl App {
                 if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(p) {
                     let k = move_item(dm, from, before, layer);
                     if cur_now == Some(p) {
-                        self.sel_item = Some(k);
-                        if layer != 0 { self.active_layer = layer; }
+                        self.ed.sel_item = Some(k);
+                        if layer != 0 { self.ed.active_layer = layer; }
                     }
                 }
             }
             LayerOp::MoveLayer { p, from, to } => {
-                let sel = self.sel_item;
+                let sel = self.ed.sel_item;
                 if let Some(dm) = bdauthor_core::editor::page_set_mut(&mut self.model.designs, menu).get_mut(p) {
                     // l'element selectionne suit son calque : on le retrouve par son contenu
                     let selected = if cur_now == Some(p) { sel.and_then(|s| dm.items.get(s).cloned()) } else { None };
                     move_layer(dm, from, to);
-                    if cur_now == Some(p) { self.sel_item = selected.and_then(|it| dm.items.iter().position(|x| *x == it)); }
+                    if cur_now == Some(p) { self.ed.sel_item = selected.and_then(|it| dm.items.iter().position(|x| *x == it)); }
                 }
             }
         }

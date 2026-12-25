@@ -45,15 +45,15 @@ impl App {
         let custom = info.design(&self.model.designs).is_some();
 
         ui.horizontal_wrapped(|ui| {
-            if self.sim.is_some() {
+            if self.ed.sim.is_some() {
                 if ui.button(tr("■ Stop the simulation")).clicked() { self.sim_quit(); }
-            } else if self.menu.is_popup() {
+            } else if self.ed.menu.is_popup() {
                 ui.label(egui::RichText::new(tr("Pop-up menu: shown over the video being played (preview on an image of the video chosen in the page settings)")).weak());
             } else if ui.button(tr("▶ Simulate the remote control")).on_hover_text(tr("Browse the menu as on a player: arrows, Enter, Esc, P for the pop-up menu during a video")).clicked() {
-                self.sim = Some(crate::sim_ui::Sim::default());
-                self.sel_item = None;
-                self.drag = None;
-                self.edit_gen += 1;
+                self.ed.sim = Some(crate::sim_ui::Sim::default());
+                self.ed.sel_item = None;
+                self.ed.drag = None;
+                self.ed.edit_gen += 1;
             }
             ui.separator();
             ui.strong(info.label(&self.model));
@@ -91,8 +91,8 @@ impl App {
         }
         let (resp, painter, view, moving) = self.view_ui(ui, ctx, &info);
         // depot d'un element de la palette : apercu de sa place sous la souris, ajout au relachement
-        if self.sim.is_none() && custom { self.palette_drop(ctx, &info, &painter, view); }
-        if self.sim.is_some() {
+        if self.ed.sim.is_none() && custom { self.palette_drop(ctx, &info, &painter, view); }
+        if self.ed.sim.is_some() {
             self.sim_ui(ctx, &info, &resp, &painter, view.rect, view.k);
         } else if custom {
             let snapshot: Vec<Item> = info.design(&self.model.designs).map(|d| d.items.clone()).unwrap_or_default();
@@ -108,12 +108,12 @@ impl App {
             ui.label(tr("Add videos in the “Videos” tab to compose the menu pages."));
             return;
         }
-        if self.menu.is_popup() {
-            ui.label(if self.menu == MenuId::Popup { tr("No pop-up menu yet.") } else { tr("This customized pop-up has no page: the video will have no pop-up menu.") });
+        if self.ed.menu.is_popup() {
+            ui.label(if self.ed.menu == MenuId::Popup { tr("No pop-up menu yet.") } else { tr("This customized pop-up has no page: the video will have no pop-up menu.") });
             if ui.button(tr("Create the pop-up menu")).on_hover_text(tr("A translucent band at the bottom of the screen with the first chapters of the video being played and a “Close” button; everything stays editable")).clicked() {
-                bdauthor_core::editor::page_set_mut(&mut self.model.designs, self.menu).push(bdauthor_core::editor::starter_popup_page());
-                self.cur = Some(PageRef(0));
-                self.sel_item = None;
+                bdauthor_core::editor::page_set_mut(&mut self.model.designs, self.ed.menu).push(bdauthor_core::editor::starter_popup_page());
+                self.ed.cur = Some(PageRef(0));
+                self.ed.sel_item = None;
                 self.bump();
             }
             crate::help(ui, tr("The pop-up menu opens over the video with the remote's POP UP MENU key, without stopping it: chapters, audio and subtitles, back to the main menu…"));
@@ -158,10 +158,10 @@ impl App {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.snap, tr("Snap to a grid of"));
-                ui.add_enabled(self.snap, egui::DragValue::new(&mut self.snap_px).range(1..=200).speed(0.2).suffix(" px")).on_hover_text(tr("Grid step, in pixels of the 1920 × 1080 screen"));
+                ui.checkbox(&mut self.ed.snap, tr("Snap to a grid of"));
+                ui.add_enabled(self.ed.snap, egui::DragValue::new(&mut self.ed.snap_px).range(1..=200).speed(0.2).suffix(" px")).on_hover_text(tr("Grid step, in pixels of the 1920 × 1080 screen"));
             });
-            ui.checkbox(&mut self.guide_snap, tr("Align with the other items")).on_hover_text(tr("While moving or resizing, the edges and centers snap to the edges and center of the screen and of the other visible items (magenta lines). Alt: temporarily off."));
+            ui.checkbox(&mut self.ed.guide_snap, tr("Align with the other items")).on_hover_text(tr("While moving or resizing, the edges and centers snap to the edges and center of the screen and of the other visible items (magenta lines). Alt: temporarily off."));
         });
         if pick_image {
             if let Some(f) = rfd::FileDialog::new().add_filter(tr("Images"), &["png", "jpg", "jpeg", "bmp", "svg", "svgz"]).pick_file() {
@@ -172,7 +172,7 @@ impl App {
         if let Some(it) = add {
             let layer = self.target_layer(&info);
             if let Some(d) = info.design_mut(&mut self.model.designs) {
-                self.sel_item = Some(insert_item(d, it, layer));
+                self.ed.sel_item = Some(insert_item(d, it, layer));
                 self.bump();
             }
         }
@@ -181,45 +181,45 @@ impl App {
     /// Redessine l'apercu quand il le faut : modification, selection, etape suivante d'une animation.
     fn update_preview(&mut self, ctx: &egui::Context, info: &PageInfo) {
         // aperçu régénéré hors glissement
-        let min_gap = if self.cfg.adaptive_preview { (self.render_ms * 1.25).clamp(16.0, 200.0) } else { 0.0 };
-        let due = self.drag.is_none() || self.last_preview.elapsed().as_secs_f32() * 1000.0 >= min_gap;
+        let min_gap = if self.cfg.adaptive_preview { (self.ed.render_ms * 1.25).clamp(16.0, 200.0) } else { 0.0 };
+        let due = self.ed.drag.is_none() || self.ed.last_preview.elapsed().as_secs_f32() * 1000.0 >= min_gap;
         // animation du bouton selectionne : animation d'images (simulation ou « Apercu ») sinon halo anime (simulation),
         // a la cadence de la page ; `pulse` = image + 1 (0 : image fixe)
         let (n_frames, fps, once) = {
             let d = info.design(&self.model.designs);
             let fps = d.map_or(0, |d| d.anim_fps);
             let fps = if fps == 0 { bdauthor_core::design::DEFAULT_ANIM_FPS } else { fps };
-            let (n, once) = self.sel_item.and_then(|i| d.and_then(|d| d.items.get(i))).map_or((0, false), |it| {
+            let (n, once) = self.ed.sel_item.and_then(|i| d.and_then(|d| d.items.get(i))).map_or((0, false), |it| {
                 let custom = if matches!(it.kind, Kind::Slot { .. }) { 0 } else { it.look.skin.anim_frames() };
-                if custom > 0 && (self.sim.is_some() || self.anim_preview) { (custom, it.look.skin.sel_once) }
-                else if custom == 0 && self.sim.is_some() { let p = it.look.style.as_ref().unwrap_or(&self.model.designs.style).pulse_frames(); (if p > 1 { p } else { 0 }, false) }
+                if custom > 0 && (self.ed.sim.is_some() || self.ed.anim_preview) { (custom, it.look.skin.sel_once) }
+                else if custom == 0 && self.ed.sim.is_some() { let p = it.look.style.as_ref().unwrap_or(&self.model.designs.style).pulse_frames(); (if p > 1 { p } else { 0 }, false) }
                 else { (0, false) }
             });
             (n, fps, once)
         };
         // comme le lecteur : l'animation repart du debut a chaque nouvelle selection ; « une fois » s'arrete sur la derniere image
-        let key = (self.sel_item, self.anim_preview, self.sim.is_some(), once);
-        if key != self.anim_key { self.anim_key = key; self.anim_t0 = std::time::Instant::now(); }
-        let step = (self.anim_t0.elapsed().as_secs_f64() * fps as f64) as usize;
+        let key = (self.ed.sel_item, self.ed.anim_preview, self.ed.sim.is_some(), once);
+        if key != self.ed.anim_key { self.ed.anim_key = key; self.ed.anim_t0 = std::time::Instant::now(); }
+        let step = (self.ed.anim_t0.elapsed().as_secs_f64() * fps as f64) as usize;
         let pulse = if n_frames == 0 { 0 } else if once { step.min(n_frames - 1) + 1 } else { step % n_frames + 1 };
         if n_frames > 0 && !(once && step >= n_frames - 1) { ctx.request_repaint_after(std::time::Duration::from_millis(30)); }
         // animations de l'etat normal des elements de la page (simulation ou « Apercu ») : meme horloge
-        let (nmax, nloop) = if self.sim.is_some() || self.anim_preview {
+        let (nmax, nloop) = if self.ed.sim.is_some() || self.ed.anim_preview {
             info.design(&self.model.designs).map_or((0, false), |d| d.items.iter()
                 .filter(|it| !matches!(it.kind, Kind::Slot { .. }) && it.look.skin.normal_anim_frames() >= 2)
                 .fold((0, false), |(m, l), it| (m.max(it.look.skin.normal_anim_frames()), l || !it.look.skin.normal_once)))
         } else { (0, false) };
         let nstep = if nmax == 0 { 0 } else if nloop { step + 1 } else { step.min(nmax - 1) + 1 };
         if nmax > 0 && (nloop || step < nmax - 1) { ctx.request_repaint_after(std::time::Duration::from_millis(30)); }
-        if (self.preview_gen != self.edit_gen && due) || self.preview_tex.is_none() || (self.preview_sel != self.sel_item && self.drag.is_none()) || self.preview_act != self.sim_pressed() || self.preview_pulse != pulse || self.preview_nstep != nstep {
-            self.preview_pulse = pulse;
-            self.preview_nstep = nstep;
+        if (self.ed.preview_gen != self.ed.edit_gen && due) || self.ed.preview_tex.is_none() || (self.ed.preview_sel != self.ed.sel_item && self.ed.drag.is_none()) || self.ed.preview_act != self.sim_pressed() || self.ed.preview_pulse != pulse || self.ed.preview_nstep != nstep {
+            self.ed.preview_pulse = pulse;
+            self.ed.preview_nstep = nstep;
             let t = std::time::Instant::now();
             self.refresh_preview(ctx, &info);
-            self.render_ms = t.elapsed().as_secs_f32() * 1000.0;
-            self.preview_gen = self.edit_gen;
-            self.last_preview = std::time::Instant::now();
-        } else if self.preview_gen != self.edit_gen {
+            self.ed.render_ms = t.elapsed().as_secs_f32() * 1000.0;
+            self.ed.preview_gen = self.ed.edit_gen;
+            self.ed.last_preview = std::time::Instant::now();
+        } else if self.ed.preview_gen != self.ed.edit_gen {
             ctx.request_repaint();
         }
     }
@@ -250,13 +250,13 @@ impl App {
     fn view_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, info: &PageInfo) -> (egui::Response, egui::Painter, View, bool) {
         let reserve = 6.0;
         // vue : zoom et deplacement de l'apercu (reinitialises a chaque changement de page)
-        if self.view_page != Some(info.r) { self.view_page = Some(info.r); self.view_zoom = 1.0; self.view_pan = egui::Vec2::ZERO; }
+        if self.ed.view_page != Some(info.r) { self.ed.view_page = Some(info.r); self.ed.view_zoom = 1.0; self.ed.view_pan = egui::Vec2::ZERO; }
         ui.horizontal(|ui| {
-            let z = self.view_zoom;
-            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() { let nz = (z / 1.25).max(0.25); self.view_pan *= nz / z; self.view_zoom = nz; }
-            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() { let nz = (z * 1.25).min(8.0); self.view_pan *= nz / z; self.view_zoom = nz; }
-            if ui.small_button(tr("Fit")).on_hover_text(tr("Whole page in the window")).clicked() { self.view_zoom = 1.0; self.view_pan = egui::Vec2::ZERO; }
-            ui.label(format!("{:.0} %", self.view_zoom * 100.0));
+            let z = self.ed.view_zoom;
+            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() { let nz = (z / 1.25).max(0.25); self.ed.view_pan *= nz / z; self.ed.view_zoom = nz; }
+            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() { let nz = (z * 1.25).min(8.0); self.ed.view_pan *= nz / z; self.ed.view_zoom = nz; }
+            if ui.small_button(tr("Fit")).on_hover_text(tr("Whole page in the window")).clicked() { self.ed.view_zoom = 1.0; self.ed.view_pan = egui::Vec2::ZERO; }
+            ui.label(format!("{:.0} %", self.ed.view_zoom * 100.0));
             crate::help(ui, tr("Wheel: zoom · wheel click, right button held (or Space + drag): pan the view · Shift while resizing: proportional"));
         });
         let avail = ui.available_size();
@@ -264,37 +264,37 @@ impl App {
         let (resp, painter) = ui.allocate_painter(vec2(w, w * 9.0 / 16.0), Sense::click_and_drag());
         let viewport = resp.rect;
         // deplacement (clic molette, clic droit maintenu ou Espace + bouton gauche) et zoom a la molette, centre sur le curseur
-        let panning = (resp.hovered() || self.view_panning) && !ctx.wants_keyboard_input()
+        let panning = (resp.hovered() || self.ed.view_panning) && !ctx.wants_keyboard_input()
             && ctx.input(|i| i.pointer.middle_down() || (i.key_down(Key::Space) && i.pointer.primary_down())
                 // clic droit : on ne deplace la vue qu'une fois le pointeur eloigne (un simple clic droit garde son menu contextuel)
-                || (i.pointer.secondary_down() && (self.view_panning || i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > 6.0))));
-        let moving = panning || self.view_panning; // pas de clic ni de glissement d'element pendant (et juste apres) le deplacement
-        self.view_panning = panning;
+                || (i.pointer.secondary_down() && (self.ed.view_panning || i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > 6.0))));
+        let moving = panning || self.ed.view_panning; // pas de clic ni de glissement d'element pendant (et juste apres) le deplacement
+        self.ed.view_panning = panning;
         if panning {
-            self.view_pan += ctx.input(|i| i.pointer.delta());
+            self.ed.view_pan += ctx.input(|i| i.pointer.delta());
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if resp.hovered() {
             let (scroll, zd, ptr) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.pointer.hover_pos()));
             let f = (scroll * 0.0015).exp() * zd;
             if (f - 1.0).abs() > 1e-4 {
-                let z = self.view_zoom;
+                let z = self.ed.view_zoom;
                 let nz = (z * f).clamp(0.25, 8.0);
                 if let Some(p) = ptr {
-                    let c0 = viewport.center() + self.view_pan;
-                    self.view_pan = (p - (p - c0) * (nz / z)) - viewport.center();
+                    let c0 = viewport.center() + self.ed.view_pan;
+                    self.ed.view_pan = (p - (p - c0) * (nz / z)) - viewport.center();
                 }
-                self.view_zoom = nz;
+                self.ed.view_zoom = nz;
                 // la molette sert au zoom : le panneau ne defile pas en meme temps
                 ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
-        let half = viewport.size() * (0.5 + self.view_zoom * 0.5) - vec2(40.0, 40.0);
-        self.view_pan = vec2(self.view_pan.x.clamp(-half.x.max(0.0), half.x.max(0.0)), self.view_pan.y.clamp(-half.y.max(0.0), half.y.max(0.0)));
-        let rect = Rect::from_center_size(viewport.center() + self.view_pan, viewport.size() * self.view_zoom);
+        let half = viewport.size() * (0.5 + self.ed.view_zoom * 0.5) - vec2(40.0, 40.0);
+        self.ed.view_pan = vec2(self.ed.view_pan.x.clamp(-half.x.max(0.0), half.x.max(0.0)), self.ed.view_pan.y.clamp(-half.y.max(0.0), half.y.max(0.0)));
+        let rect = Rect::from_center_size(viewport.center() + self.ed.view_pan, viewport.size() * self.ed.view_zoom);
         let k = rect.width() / 1920.0;
-        if self.view_zoom != 1.0 || self.view_pan != egui::Vec2::ZERO { painter.rect_filled(viewport, 0.0, Color32::from_gray(18)); }
-        match &self.preview_tex {
+        if self.ed.view_zoom != 1.0 || self.ed.view_pan != egui::Vec2::ZERO { painter.rect_filled(viewport, 0.0, Color32::from_gray(18)); }
+        match &self.ed.preview_tex {
             Some(t) => painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE),
             None => painter.rect_filled(rect, 0.0, Color32::from_gray(30)),
         };
@@ -310,8 +310,8 @@ impl App {
             if let Some(pos) = ctx.pointer_hover_pos().filter(|p| rect.contains(*p)) {
                 let mut it = new_widget(*w, (!self.model.videos.is_empty()).then_some(0), info.menu.is_popup());
                 let (px, py) = to_plane(pos);
-                let step = self.snap_px.max(1);
-                let g = |v: i32| if self.snap { (v + step / 2).div_euclid(step) * step } else { v };
+                let step = self.ed.snap_px.max(1);
+                let g = |v: i32| if self.ed.snap { (v + step / 2).div_euclid(step) * step } else { v };
                 it.x = g(px.round() as i32 - it.w / 2).clamp(0, 1920 - it.w);
                 it.y = g(py.round() as i32 - it.h / 2).clamp(0, 1080 - it.h);
                 let r = Rect::from_min_max(to_screen(it.x as f32, it.y as f32), to_screen((it.x + it.w) as f32, (it.y + it.h) as f32));
@@ -332,7 +332,7 @@ impl App {
                     if let Some(it) = dropped {
                         let layer = self.target_layer(&info);
                         if let Some(d) = info.design_mut(&mut self.model.designs) {
-                            self.sel_item = Some(insert_item(d, it, layer));
+                            self.ed.sel_item = Some(insert_item(d, it, layer));
                             self.bump();
                         }
                     }
@@ -351,18 +351,18 @@ impl App {
         let guides = if r_dragged { self.drag_items(c) } else { (None, None) };
         if r_dragged { self.drag_marquee(c); }
         if r_stopped {
-            self.marquee = None;
-            self.drag = None;
+            self.ed.marquee = None;
+            self.ed.drag = None;
             self.bump();
         } else if r_clicked {
             self.click_select(c);
         }
         if r_secondary { self.secondary_select(c); }
         self.context_menu(c);
-        if self.sel_item.is_some() && !ctx.wants_keyboard_input() { self.keyboard_edit(c); }
+        if self.ed.sel_item.is_some() && !ctx.wants_keyboard_input() { self.keyboard_edit(c); }
         self.draw_frames(c, overlapping, covered);
         self.draw_nav_links(c);
-        if self.drag.is_some() {
+        if self.ed.drag.is_some() {
             let magenta = Stroke::new(1.0_f32, Color32::from_rgb(255, 80, 200));
             if let Some(gx) = guides.0 { painter.line_segment([to_screen(gx as f32, 0.0), to_screen(gx as f32, 1080.0)], magenta); }
             if let Some(gy) = guides.1 { painter.line_segment([to_screen(0.0, gy as f32), to_screen(1920.0, gy as f32)], magenta); }
@@ -379,27 +379,27 @@ impl App {
         let can = |i: usize| c.usable(i);
         if let Some(pos) = resp.interact_pointer_pos() {
             let (px, py) = to_plane(pos);
-            let prio = if self.extra_sel.is_empty() { self.sel_item } else { None };
+            let prio = if self.ed.extra_sel.is_empty() { self.ed.sel_item } else { None };
             match hit_test_where(&snapshot, px, py, prio, 12.0 / k, &can) {
                 Some((i, h)) => {
                     // element deja dans une selection multiple : on deplace tout le groupe ; sinon la selection se reduit a lui
-                    let in_group = self.sel_item == Some(i) || self.extra_sel.contains(&i);
+                    let in_group = self.ed.sel_item == Some(i) || self.ed.extra_sel.contains(&i);
                     if in_group {
-                        if let Some(old) = self.sel_item.filter(|&o| o != i) { if !self.extra_sel.contains(&old) { self.extra_sel.push(old); } }
-                        self.extra_sel.retain(|&e| e != i);
+                        if let Some(old) = self.ed.sel_item.filter(|&o| o != i) { if !self.ed.extra_sel.contains(&old) { self.ed.extra_sel.push(old); } }
+                        self.ed.extra_sel.retain(|&e| e != i);
                     } else {
-                        self.extra_sel.clear();
+                        self.ed.extra_sel.clear();
                     }
-                    self.sel_item = Some(i);
-                    let group: Vec<(usize, Item)> = if h == Handle::Body { self.extra_sel.iter().filter(|&&e| e < snapshot.len() && can(e)).map(|&e| (e, snapshot[e].clone())).collect() } else { Vec::new() };
-                    self.drag = Some(DragState { idx: i, handle: h, start: (px, py), orig: snapshot[i].clone(), group });
+                    self.ed.sel_item = Some(i);
+                    let group: Vec<(usize, Item)> = if h == Handle::Body { self.ed.extra_sel.iter().filter(|&&e| e < snapshot.len() && can(e)).map(|&e| (e, snapshot[e].clone())).collect() } else { Vec::new() };
+                    self.ed.drag = Some(DragState { idx: i, handle: h, start: (px, py), orig: snapshot[i].clone(), group });
                 }
                 None => {
                     // depart dans le vide : rectangle de selection (Maj : s'ajoute a la selection actuelle)
                     let keep = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
-                    let base: Vec<usize> = if keep { self.sel_item.into_iter().chain(self.extra_sel.iter().copied()).collect() } else { Vec::new() };
-                    if !keep { self.sel_item = None; self.extra_sel.clear(); }
-                    self.marquee = Some(((px, py), base));
+                    let base: Vec<usize> = if keep { self.ed.sel_item.into_iter().chain(self.ed.extra_sel.iter().copied()).collect() } else { Vec::new() };
+                    if !keep { self.ed.sel_item = None; self.ed.extra_sel.clear(); }
+                    self.ed.marquee = Some(((px, py), base));
                 }
             }
         }
@@ -412,9 +412,9 @@ impl App {
         let k = c.view.k;
         let to_plane = |p: egui::Pos2| c.view.to_plane(p);
         let can = |i: usize| c.usable(i);
-        let grid = if self.snap { self.snap_px.max(1) } else { 0 };
+        let grid = if self.ed.snap { self.ed.snap_px.max(1) } else { 0 };
         let mut guides = (None, None);
-        if let (Some(d), Some(pos)) = (&self.drag, resp.interact_pointer_pos()) {
+        if let (Some(d), Some(pos)) = (&self.ed.drag, resp.interact_pointer_pos()) {
             let (px, py) = to_plane(pos);
             // Maj : redimensionnement proportionnel (le coin oppose reste fixe)
             let ratio = ctx.input(|i| i.modifiers.shift);
@@ -442,7 +442,7 @@ impl App {
             });
             // aimantation aux bords et centres de l'ecran et des autres elements visibles (Alt : desactivee) ; un element
             // tourne s'aimante par son rectangle englobant quand il est deplace (pas en redimensionnement)
-            if self.guide_snap && d.handle != Handle::Rotate && !(rotated && d.handle != Handle::Body) && !(ratio && !d.handle.is_side() && d.handle != Handle::Body) && !ctx.input(|i| i.modifiers.alt) {
+            if self.ed.guide_snap && d.handle != Handle::Rotate && !(rotated && d.handle != Handle::Body) && !(ratio && !d.handle.is_side() && d.handle != Handle::Body) && !ctx.input(|i| i.modifiers.alt) {
                 let others = snapshot.iter().enumerate().filter(|(j, _)| *j != idx && !group.iter().any(|g| g.0 == *j) && can(*j)).map(|(_, it)| it);
                 let (xs, ys) = snap_lines(others);
                 if rotated {
@@ -470,7 +470,7 @@ impl App {
                 let (xs, ys) = snap_lines(others);
                 // reperes des autres elements si l'aimantation est active ; l'autre extremite de la ligne attire toujours
                 // (horizontale / verticale exacte), sauf avec Alt
-                let (xs, ys) = if self.guide_snap { (xs, ys) } else { (Vec::new(), Vec::new()) };
+                let (xs, ys) = if self.ed.guide_snap { (xs, ys) } else { (Vec::new(), Vec::new()) };
                 let lines = (!ctx.input(|i| i.modifiers.alt)).then_some((&xs[..], &ys[..], (8.0 / k).round().max(1.0) as i32));
                 let (m, gx, gy) = move_line_end(&orig, d.handle, px - d.start.0, py - d.start.1, grid, lines, ctx.input(|i| i.modifiers.shift));
                 guides = (gx, gy);
@@ -479,16 +479,16 @@ impl App {
             let (gdx, gdy) = (r.0 - orig.x, r.1 - orig.y);
             if let Some(dd) = info.design_mut(&mut self.model.designs) {
                 if let (Some(it), Some(a)) = (dd.items.get_mut(idx), new_angle) {
-                    if it.rot != a { it.rot = a; self.dirty = true; self.edit_gen += 1; }
+                    if it.rot != a { it.rot = a; self.dirty = true; self.ed.edit_gen += 1; }
                 } else if let (Some(it), Some(m)) = (dd.items.get_mut(idx), &line_end) {
                     (it.x, it.y, it.w, it.h) = (m.x, m.y, m.w, m.h);
                     it.kind = m.kind.clone();
                     self.dirty = true;
-                    self.edit_gen += 1;
+                    self.ed.edit_gen += 1;
                 } else if let Some(it) = dd.items.get_mut(idx) {
                     set_rect(it, &orig, r);
                     self.dirty = true;
-                    self.edit_gen += 1;
+                    self.ed.edit_gen += 1;
                 }
                 for (gi, go) in &group {
                     if let Some(it) = dd.items.get_mut(*gi) {
@@ -508,7 +508,7 @@ impl App {
         let to_screen = |x: f32, y: f32| c.view.to_screen(x, y);
         let to_plane = |p: egui::Pos2| c.view.to_plane(p);
         let can = |i: usize| c.usable(i);
-        if let (Some((s0, base)), Some(pos)) = (self.marquee.clone(), resp.interact_pointer_pos()) {
+        if let (Some((s0, base)), Some(pos)) = (self.ed.marquee.clone(), resp.interact_pointer_pos()) {
             let (px, py) = to_plane(pos);
             let (x0, x1, y0, y1) = (s0.0.min(px), s0.0.max(px), s0.1.min(py), s0.1.max(py));
             let mut sel = base;
@@ -516,8 +516,8 @@ impl App {
                 let (bx, by, bw, bh) = it.bbox();
                 if can(i) && (bx as f32) < x1 && ((bx + bw) as f32) > x0 && (by as f32) < y1 && ((by + bh) as f32) > y0 && !sel.contains(&i) { sel.push(i); }
             }
-            self.sel_item = sel.pop();
-            self.extra_sel = sel;
+            self.ed.sel_item = sel.pop();
+            self.ed.extra_sel = sel;
             let r = Rect::from_two_pos(to_screen(x0, y0), to_screen(x1, y1));
             painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(120, 190, 255, 30));
             painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(120, 190, 255)));
@@ -536,19 +536,19 @@ impl App {
             if ctx.input(|i| i.modifiers.shift || i.modifiers.command) {
                 // Maj+clic : ajoute ou retire l'element de la selection
                 if let Some(h) = hit {
-                    if self.extra_sel.contains(&h) {
-                        self.extra_sel.retain(|&e| e != h);
-                    } else if self.sel_item == Some(h) {
-                        self.sel_item = self.extra_sel.pop();
-                    } else if self.sel_item.is_none() {
-                        self.sel_item = Some(h);
+                    if self.ed.extra_sel.contains(&h) {
+                        self.ed.extra_sel.retain(|&e| e != h);
+                    } else if self.ed.sel_item == Some(h) {
+                        self.ed.sel_item = self.ed.extra_sel.pop();
+                    } else if self.ed.sel_item.is_none() {
+                        self.ed.sel_item = Some(h);
                     } else {
-                        self.extra_sel.push(h);
+                        self.ed.extra_sel.push(h);
                     }
                 }
             } else {
-                self.sel_item = hit;
-                self.extra_sel.clear();
+                self.ed.sel_item = hit;
+                self.ed.extra_sel.clear();
             }
         }
     }
@@ -562,11 +562,11 @@ impl App {
         if let Some(pos) = resp.interact_pointer_pos() {
             let (px, py) = to_plane(pos);
             let hit = hit_test_where(&snapshot, px, py, None, 0.0, &can).map(|h| h.0);
-            if hit.map_or(true, |h| self.sel_item != Some(h) && !self.extra_sel.contains(&h)) {
-                self.sel_item = hit;
-                self.extra_sel.clear();
+            if hit.map_or(true, |h| self.ed.sel_item != Some(h) && !self.ed.extra_sel.contains(&h)) {
+                self.ed.sel_item = hit;
+                self.ed.extra_sel.clear();
             }
-            self.drag = None;
+            self.ed.drag = None;
         }
     }
 
@@ -574,11 +574,11 @@ impl App {
     fn context_menu(&mut self, c: &Canvas) {
         let Canvas { info, resp, .. } = *c;
         let can = |i: usize| c.usable(i);
-        if let Some(s) = self.sel_item.filter(|&s| can(s)) {
+        if let Some(s) = self.ed.sel_item.filter(|&s| can(s)) {
             let mut act = None;
             resp.context_menu(|ui| act = item_menu(ui));
             if let (Some(dup), Some(d)) = (act, info.design_mut(&mut self.model.designs)) {
-                self.sel_item = item_edit(d, s, dup);
+                self.ed.sel_item = item_edit(d, s, dup);
                 self.bump();
             }
         }
@@ -598,16 +598,16 @@ impl App {
             if i.key_pressed(Key::ArrowDown) { dy += step; }
             (dx, dy, i.key_pressed(Key::Delete))
         });
-        let mut all: Vec<usize> = self.extra_sel.clone();
-        all.extend(self.sel_item);
-        if let (Some(s), Some(d)) = (self.sel_item, info.design_mut(&mut self.model.designs)) {
+        let mut all: Vec<usize> = self.ed.extra_sel.clone();
+        all.extend(self.ed.sel_item);
+        if let (Some(s), Some(d)) = (self.ed.sel_item, info.design_mut(&mut self.model.designs)) {
             if del && s < d.items.len() {
                 all.sort_unstable();
                 all.dedup();
                 for &k in all.iter().rev() { if k < d.items.len() && can(k) { d.items.remove(k); } }
                 d.prune_nav();
-                self.sel_item = None;
-                self.extra_sel.clear();
+                self.ed.sel_item = None;
+                self.ed.extra_sel.clear();
                 self.bump();
             } else if dx != 0 || dy != 0 {
                 for &k in &all {
@@ -648,15 +648,15 @@ impl App {
                 let fill = |painter: &egui::Painter, col: Color32| {
                     if tilted { painter.add(egui::Shape::convex_polygon(quad.clone(), col, Stroke::NONE)); } else { painter.rect_filled(r, 0.0, col); }
                 };
-                let selected = self.sel_item == Some(i);
+                let selected = self.ed.sel_item == Some(i);
                 let col = kind_color(&it.kind);
-                let multi = !self.extra_sel.is_empty() && (selected || self.extra_sel.contains(&i));
+                let multi = !self.ed.extra_sel.is_empty() && (selected || self.ed.extra_sel.contains(&i));
                 if multi {
                     // selection multiple : contour en tirets sur chaque element (fond sombre + tirets clairs : visible sur tout decor)
                     let pts = [quad[0], quad[1], quad[2], quad[3], quad[0]];
                     painter.add(egui::Shape::line(pts.to_vec(), Stroke::new(3.0_f32, Color32::from_black_alpha(170))));
                     painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0_f32, Color32::WHITE), 7.0, 5.0));
-                } else if selected && self.preview_pulse > 0 {
+                } else if selected && self.ed.preview_pulse > 0 {
                     // animation en cours dans l'apercu : ni voile ni cadre epais (ils la cacheraient), un contour fin seulement
                     outline(&painter, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(140)));
                 } else if let (true, Some((a, z))) = (selected, line_ends(it)) {
@@ -737,7 +737,7 @@ impl App {
     fn draw_nav_links(&self, c: &Canvas) {
         let Canvas { info, painter, .. } = *c;
         let to_screen = |x: f32, y: f32| c.view.to_screen(x, y);
-        if let (Some(s), true) = (self.sel_item, self.extra_sel.is_empty()) {
+        if let (Some(s), true) = (self.ed.sel_item, self.ed.extra_sel.is_empty()) {
             if let Some(d) = info.design(&self.model.designs) {
                 if let Some(from) = d.items.get(s) {
                     let c = |it: &Item| to_screen(it.x as f32 + it.w as f32 / 2.0, it.y as f32 + it.h as f32 / 2.0);
@@ -764,7 +764,7 @@ impl App {
         if let Some(pos) = resp.hover_pos() {
             let (px, py) = to_plane(pos);
             // en selection multiple : pas de poignees de redimensionnement
-            let prio = if self.extra_sel.is_empty() { self.sel_item } else { None };
+            let prio = if self.ed.extra_sel.is_empty() { self.ed.sel_item } else { None };
             let line_sel = prio.and_then(|i| snapshot.get(i)).and_then(line_handles).is_some();
             let tilted_sel = prio.and_then(|i| snapshot.get(i)).is_some_and(|it| it.is_rotated());
             match hit_test_where(&snapshot, px, py, prio, 12.0 / k, &can) {

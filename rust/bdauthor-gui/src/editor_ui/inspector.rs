@@ -114,10 +114,10 @@ impl App {
 
     /// Reglages de la page affichee, ou de l'element selectionne.
     pub(crate) fn inspector_ui(&mut self, ui: &mut egui::Ui) {
-        if self.sim.is_some() { return simulation_help(ui); }
+        if self.ed.sim.is_some() { return simulation_help(ui); }
         let Some(info) = self.current_info() else { return };
         // un element selectionne : seuls ses reglages sont affiches (ceux de la page reviennent quand rien n'est selectionne)
-        let widget = info.design(&self.model.designs).is_some() && self.sel_item.is_some();
+        let widget = info.design(&self.model.designs).is_some() && self.ed.sel_item.is_some();
         if !widget && info.menu.is_popup() {
             ui.heading(tr("Pop-up menu page"));
             self.popup_settings_ui(ui, &info);
@@ -141,10 +141,10 @@ impl App {
         }
         ui.heading(tr("Item"));
         crate::help(ui, tr("Page settings (background, music, animations, home page): click in an empty area of the preview."));
-        let Some(i) = self.sel_item else { return };
+        let Some(i) = self.ed.sel_item else { return };
         // selection multiple (Maj+clic) et alignement : seul l'ensemble ou, pour un element seul, la page sert de reference
-        self.extra_sel.retain(|&e| e != i);
-        let mut group: Vec<usize> = self.extra_sel.clone();
+        self.ed.extra_sel.retain(|&e| e != i);
+        let mut group: Vec<usize> = self.ed.extra_sel.clone();
         group.push(i);
         self.group_note_ui(ui, &info, i, &group);
         self.align_ui(ui, &info, &group);
@@ -192,7 +192,7 @@ impl App {
                     if ui.button(tr("Distribute vertically")).clicked() { align = Some(ItemAlign::DistributeV); }
                 });
             }
-            if group.len() > 1 && ui.button(tr("Keep only this item")).clicked() { self.extra_sel.clear(); }
+            if group.len() > 1 && ui.button(tr("Keep only this item")).clicked() { self.ed.extra_sel.clear(); }
         });
         if let Some(a) = align {
             if let Some(d) = info.design_mut(&mut self.model.designs) {
@@ -267,7 +267,7 @@ impl App {
         let base_dir = self.base_dir();
         let page_targets = self.page_targets();
         let page_names: Vec<String> = self.pages().iter().map(|p| p.label(&self.model)).collect();
-        let video_durations: Vec<Option<f64>> = self.model.videos.iter().map(|v| self.durations.get(&v.file).copied()).collect();
+        let video_durations: Vec<Option<f64>> = self.model.videos.iter().map(|v| self.media.durations.get(&v.file).copied()).collect();
         // langues de sous-titres du projet (le bouton choisit une langue, pas un numero de piste)
         let sub_langs: Vec<(u32, String)> = self.model.languages.iter().map(|l| (l.id, l.name.clone())).collect();
         let video_labels: Vec<String> = (0..self.model.videos.len()).map(|i| video_title(&self.model, i)).collect();
@@ -283,7 +283,7 @@ impl App {
         let page_fps = if page_fps == 0 { bdauthor_core::design::DEFAULT_ANIM_FPS } else { page_fps };
         let popup = info.menu.is_popup();
         // menu pop-up : rangs de chapitre proposes (au moins 12, sinon le plus grand nombre de chapitres d'une video)
-        let max_rank = self.model.videos.iter().map(|v| v.chapter_list(self.durations.get(&v.file).copied()).len()).max().unwrap_or(0).max(12) as u32;
+        let max_rank = self.model.videos.iter().map(|v| v.chapter_list(self.media.durations.get(&v.file).copied()).len()).max().unwrap_or(0).max(12) as u32;
         Choices { base_dir, page_targets, page_names, video_durations, sub_langs, video_labels, proj_style, video_chapters, video_auto, page_fps, popup, max_rank }
     }
 
@@ -292,11 +292,11 @@ impl App {
         // etat de l'element principal avant ses reglages (modification groupee)
         let before_item = if group.len() > 1 { info.design(&self.model.designs).and_then(|d| d.items.get(i).cloned()) } else { None };
         let choices = self.choices(info);
-        let mut picks = Picks { anim_preview: self.anim_preview, ..Default::default() };
+        let mut picks = Picks { anim_preview: self.ed.anim_preview, ..Default::default() };
         let mut changed = false;
         let font_check = self.renderer.as_ref();
         let Some(d) = info.design_mut(&mut self.model.designs) else { return };
-        let Some(it) = d.items.get_mut(i) else { self.sel_item = None; return };
+        let Some(it) = d.items.get_mut(i) else { self.ed.sel_item = None; return };
         ui.colored_label(kind_color(&it.kind), kind_name(&it.kind));
         ui.horizontal(|ui| {
             ui.label(tr("Name"));
@@ -340,7 +340,7 @@ impl App {
                 }
             }
         }
-        self.anim_preview = anim_preview;
+        self.ed.anim_preview = anim_preview;
         if let Some(k) = pick_sound_el {
             if let Some(f) = rfd::FileDialog::new().add_filter(tr("Sounds"), &crate::style_ui::SOUND_EXTS).pick_file() {
                 let rel = self.relative(&f);
@@ -357,7 +357,7 @@ impl App {
                 let rel: Vec<String> = fs.iter().map(|f| self.relative(f)).collect();
                 if let Some(it) = info.design_mut(&mut self.model.designs).and_then(|d| d.items.get_mut(i)) {
                     if state == 0 { it.look.skin.set_normal(rel); } else { it.look.skin.set_selected(rel); }
-                    if it.look.skin.sel_frames.is_empty() && it.look.skin.normal_frames.is_empty() { self.anim_preview = false; }
+                    if it.look.skin.sel_frames.is_empty() && it.look.skin.normal_frames.is_empty() { self.ed.anim_preview = false; }
                     changed = true;
                 }
             }
@@ -387,7 +387,7 @@ impl App {
                 changed = true;
             }
         }
-        if pick_frame { self.frame_request = Some((info.r.0, i, info.menu)); }
+        if pick_frame { self.win.frame_request = Some((info.r.0, i, info.menu)); }
         if let Some(horizontal) = set_h {
             if let Some(it) = info.design_mut(&mut self.model.designs).and_then(|d| d.items.get_mut(i)) {
                 if horizontal { it.h = 0; if it.w < 16 { it.w = 600; } } else { it.w = 0; if it.h < 16 { it.h = 300; } }
