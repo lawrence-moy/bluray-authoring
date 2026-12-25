@@ -8,6 +8,7 @@ use bdauthor_core::design::Align;
 use bdauthor_core::arrange::ItemAlign;
 use bdauthor_core::history::History;
 use bdauthor_core::sheet_edit::{self, item_angle, item_bbox, usable, word_around, Assist, SheetDrag};
+use bdauthor_core::text_cursor::{Caret, Carets, TextCursor, TextKey};
 use bdauthor_core::icc::{ColorOut, Intent, Proof};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Key, Rect, Sense, Stroke};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -89,58 +90,16 @@ fn draw_ruler(p: &egui::Painter, area: Rect, horizontal: bool, origin: f32, ppmm
     if horizontal { p.line_segment([area.left_bottom(), area.right_bottom()], edge); } else { p.line_segment([area.right_top(), area.right_bottom()], edge); }
 }
 
-/// Distance (points ecran) d'un point `p` au segment [a, b].
-fn seg_dist(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let l2 = ab.length_sq();
-    let t = if l2 > 0.0 { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
-}
-
-/// Texte edite directement sur l'apercu de la feuille : document, element, curseur et autre bout de la selection (rangs de
-/// caracteres du texte saisi), glisser de selection en cours, abscisse visee par Haut / Bas.
+/// Texte edite directement sur l'apercu de la feuille : document, element, curseur et selection, glisser de
+/// selection en cours.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct SheetTextEdit {
     page: u8,
     item: usize,
-    caret: usize,
-    anchor: usize,
+    cur: TextCursor,
     dragging: bool,
-    goal: Option<f32>,
     /// l'apercu avait le focus clavier a l'image precedente (Ctrl+Z / Ctrl+Y y annulent et retablissent)
     focused: bool,
-}
-
-impl SheetTextEdit {
-    fn sel(&self) -> std::ops::Range<usize> { self.caret.min(self.anchor)..self.caret.max(self.anchor) }
-}
-
-/// Curseur sur la feuille pour une position du texte saisi : ligne, abscisse le long de la ligne (texte a plat, pixels de
-/// l'apercu), haut et bas du trait (mm depuis le coin de la feuille rognee).
-#[derive(Clone, Copy, Debug)]
-struct SheetCaret {
-    line: usize,
-    along: f32,
-    top: (f64, f64),
-    bot: (f64, f64),
-}
-
-/// Positions du curseur d'un texte edite sur la feuille, pour chaque position 0..=n du texte saisi (`None` a l'interieur d'un
-/// champ `{...}`, qui se deplace et s'efface d'un bloc).
-#[derive(Default)]
-struct SheetTextGeom {
-    carets: Vec<Option<SheetCaret>>,
-}
-
-impl SheetTextGeom {
-    fn valid(&self, r: usize) -> bool { self.carets.get(r).is_none_or(|c| c.is_some()) }
-    fn prev(&self, r: usize) -> usize { (0..r).rev().find(|&q| self.valid(q)).unwrap_or(0) }
-    fn next(&self, r: usize, n: usize) -> usize { (r + 1..=n).find(|&q| self.valid(q)).unwrap_or(n) }
-    /// Position la plus proche du point ecran `p`.
-    fn hit(&self, p: egui::Pos2, to_screen: &dyn Fn(f64, f64) -> egui::Pos2) -> Option<usize> {
-        self.carets.iter().enumerate().filter_map(|(r, c)| c.map(|c| (r, seg_dist(p, to_screen(c.top.0, c.top.1), to_screen(c.bot.0, c.bot.1)))))
-            .min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0)
-    }
 }
 
 /// Ligne de la liste, glissable par sa poignee ☰ (calque ou element).
@@ -748,18 +707,8 @@ impl App {
             self.cover_changed();
             if let (Some(mut e), Some(old)) = (editing, before) {
                 if let Some(new) = self.sheet_text(&e) {
-                    if new == old {
-                        // mise en forme seule : la selection reste
-                        let n = new.chars().count();
-                        (e.caret, e.anchor) = (e.caret.min(n), e.anchor.min(n));
-                    } else {
-                        let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
-                        let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-                        let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
-                        e.caret = b.len() - suf;
-                        e.anchor = e.caret;
-                    }
-                    (e.dragging, e.goal) = (false, None);
+                    e.cur.follow_change(&old, &new);
+                    e.dragging = false;
                     self.cover_select_only(Some(e.item));
                     self.cover.text_edit = Some(e);
                 }
@@ -995,9 +944,9 @@ impl App {
 
     /// Positions du curseur sur la feuille du texte `i` (meme mise en page que l'apercu : police, taille, mise en forme, champs
     /// remplaces, rotation).
-    fn sheet_text_geom(&self, doc: &dyn SheetDoc, i: usize, vars: &BTreeMap<String, String>) -> SheetTextGeom {
-        let (Ok(r), Some(it)) = (&self.renderer, doc.items().get(i)) else { return SheetTextGeom::default() };
-        let CoverKind::Text { text, fx, .. } = &it.kind else { return SheetTextGeom::default() };
+    fn sheet_text_geom(&self, doc: &dyn SheetDoc, i: usize, vars: &BTreeMap<String, String>) -> Carets {
+        let (Ok(r), Some(it)) = (&self.renderer, doc.items().get(i)) else { return Carets::default() };
+        let CoverKind::Text { text, fx, .. } = &it.kind else { return Carets::default() };
         let sub = bdauthor_core::rich::substitute_map(text, &fx.spans, vars);
         let dpi = self.cover.tex_dpi.max(PREVIEW_DPI);
         let (base, bleed) = (self.base_dir(), doc.bleed_mm());
@@ -1007,11 +956,11 @@ impl App {
             if let CoverKind::Text { text, fx, .. } = &mut t.kind { *text = " ".into(); fx.spans.clear(); }
             bdauthor_core::cover::item_decor(&t, bleed, dpi, &base, vars)
         });
-        let Some((d, spin)) = decor else { return SheetTextGeom::default() };
+        let Some((d, spin)) = decor else { return Carets::default() };
         let (x, y, w, h) = d.rect();
         // un texte tourne est mis en page a plat dans son cadre puis tourne autour de son pivot, comme au rendu
         let flat = d.clone().with_rect(0, 0, w, h);
-        let Some(tc) = r.cover_text_carets(&flat) else { return SheetTextGeom::default() };
+        let Some(tc) = r.cover_text_carets(&flat) else { return Carets::default() };
         let to_mm = |fx: f32, fy: f32| -> (f64, f64) {
             let p = (x as f64 + fx as f64, y as f64 + fy as f64);
             let (sx, sy) = if spin.is_rotated() { bdauthor_core::rotate::rotate_pt(p, (spin.cx, spin.cy), spin.deg) } else { p };
@@ -1022,16 +971,16 @@ impl App {
             if sub.fields.iter().any(|f| f.start < r && r < f.end) || tc.carets.is_empty() { return None; }
             let (line, cx) = tc.carets[sub.disp[r].min(last)];
             let (yt, lh) = (tc.line_top.get(line).copied().unwrap_or(0.0), tc.line_h.get(line).copied().unwrap_or(0.0));
-            Some(SheetCaret { line, along: cx, top: to_mm(cx, yt), bot: to_mm(cx, yt + lh) })
+            Some(Caret { line, along: cx, top: to_mm(cx, yt), bot: to_mm(cx, yt + lh) })
         }).collect();
-        SheetTextGeom { carets }
+        Carets(carets)
     }
 
     /// Texte edite sur la feuille : selection et curseur dessines sur l'apercu, saisie au clavier, barre de mise en forme au-dessus
     /// du cadre. Se termine avec Echap, « Terminer », un clic ailleurs ou un changement de selection. Rend vrai si le texte ou sa
     /// mise en forme a change.
     #[allow(clippy::too_many_arguments)]
-    fn cover_text_on_sheet(&mut self, ctx: &egui::Context, resp: &egui::Response, painter: &egui::Painter, doc: &mut dyn SheetDoc, g: &SheetTextGeom, viewport: Rect, to_screen: &dyn Fn(f64, f64) -> egui::Pos2) -> bool {
+    fn cover_text_on_sheet(&mut self, ctx: &egui::Context, resp: &egui::Response, painter: &egui::Painter, doc: &mut dyn SheetDoc, g: &Carets, viewport: Rect, to_screen: &dyn Fn(f64, f64) -> egui::Pos2) -> bool {
         let Some(mut ed) = self.cover.text_edit else { return false };
         let it = &mut doc.items_mut()[ed.item];
         // cadre du texte a l'ecran (tourne avec lui) et rectangle qui l'englobe
@@ -1039,7 +988,7 @@ impl App {
         let frame = Rect::from_points(&quad);
         let CoverKind::Text { text, color, fx, size_pt, .. } = &mut it.kind else { return false };
         let mut n = text.chars().count();
-        (ed.caret, ed.anchor) = (ed.caret.min(n), ed.anchor.min(n));
+        ed.cur.clamp(n);
         let mut changed = false;
         let mut done = false;
         // nouvelle etape d'annulation : chaque mot tape, chaque clic de mise en forme
@@ -1050,65 +999,41 @@ impl App {
             ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
             let events = ctx.input(|i| i.events.clone());
             for e in &events {
-                let sel = ed.sel();
-                let mut replace = |ed: &mut SheetTextEdit, text: &mut String, fx: &mut bdauthor_core::cover::TextFx, r: std::ops::Range<usize>, s: &str| {
-                    let old = text.clone();
-                    let chars: Vec<char> = old.chars().collect();
-                    *text = chars[..r.start].iter().chain(s.chars().collect::<Vec<_>>().iter()).chain(chars[r.end..].iter()).collect();
-                    fx.spans = bdauthor_core::rich::after_edit(&fx.spans, &old, text);
-                    ed.caret = r.start + s.chars().count();
-                    ed.anchor = ed.caret;
-                    ed.goal = None;
-                    changed = true;
-                };
+                let spans = &mut fx.spans;
                 match e {
                     egui::Event::Text(t) if !t.chars().any(char::is_control) => {
                         if t.chars().all(char::is_whitespace) { checkpoint = true; }
-                        replace(&mut ed, text, fx, sel, t);
+                        ed.cur.insert(text, spans, t);
+                        changed = true;
                     }
-                    egui::Event::Paste(t) => replace(&mut ed, text, fx, sel, &t.replace("\r\n", "\n").replace('\r', "\n")),
-                    egui::Event::Copy | egui::Event::Cut if !sel.is_empty() => {
-                        ctx.copy_text(text.chars().skip(sel.start).take(sel.len()).collect());
-                        if matches!(e, egui::Event::Cut) { replace(&mut ed, text, fx, sel, ""); }
+                    egui::Event::Paste(t) => {
+                        ed.cur.insert(text, spans, &t.replace("\r\n", "\n").replace('\r', "\n"));
+                        changed = true;
+                    }
+                    egui::Event::Copy | egui::Event::Cut if !ed.cur.sel().is_empty() => {
+                        ctx.copy_text(ed.cur.selected(text));
+                        if matches!(e, egui::Event::Cut) { ed.cur.insert(text, spans, ""); changed = true; }
+                    }
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => done = true,
+                    egui::Event::Key { key: Key::Enter, pressed: true, .. } => {
+                        checkpoint = true;
+                        ed.cur.insert(text, spans, "\n");
+                        changed = true;
                     }
                     egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        let shift = modifiers.shift;
-                        let line_of = |r: usize| g.carets.get(r).copied().flatten().map(|c| c.line);
-                        // deplacement du curseur (Maj : etend la selection)
-                        let go = |ed: &mut SheetTextEdit, to: usize, keep_goal: bool| {
-                            ed.caret = to;
-                            if !shift { ed.anchor = to; }
-                            if !keep_goal { ed.goal = None; }
+                        let key = match key {
+                            Key::Backspace => TextKey::Backspace,
+                            Key::Delete => TextKey::Delete,
+                            Key::A if modifiers.command => TextKey::SelectAll,
+                            Key::ArrowLeft => TextKey::Left,
+                            Key::ArrowRight => TextKey::Right,
+                            Key::ArrowUp => TextKey::Up,
+                            Key::ArrowDown => TextKey::Down,
+                            Key::Home => TextKey::Home,
+                            Key::End => TextKey::End,
+                            _ => continue,
                         };
-                        match key {
-                            Key::Escape => done = true,
-                            Key::Enter => { checkpoint = true; replace(&mut ed, text, fx, sel, "\n"); }
-                            Key::Backspace if !sel.is_empty() => replace(&mut ed, text, fx, sel, ""),
-                            Key::Backspace if ed.caret > 0 => { let (p, c) = (g.prev(ed.caret), ed.caret); replace(&mut ed, text, fx, p..c, ""); }
-                            Key::Delete if !sel.is_empty() => replace(&mut ed, text, fx, sel, ""),
-                            Key::Delete if ed.caret < n => { let (c, q) = (ed.caret, g.next(ed.caret, n)); replace(&mut ed, text, fx, c..q, ""); }
-                            Key::A if modifiers.command => { ed.anchor = 0; ed.caret = n; }
-                            Key::ArrowLeft => { let to = if !shift && !sel.is_empty() { sel.start } else { g.prev(ed.caret) }; go(&mut ed, to, false); }
-                            Key::ArrowRight => { let to = if !shift && !sel.is_empty() { sel.end } else { g.next(ed.caret, n) }; go(&mut ed, to, false); }
-                            Key::Home | Key::End => {
-                                let l = line_of(ed.caret);
-                                let same = (0..=n).filter(|&r| g.valid(r) && line_of(r) == l);
-                                let to = if *key == Key::Home { same.min() } else { same.max() };
-                                if let Some(to) = to { go(&mut ed, to, false); }
-                            }
-                            Key::ArrowUp | Key::ArrowDown => {
-                                if let Some(c) = g.carets.get(ed.caret).copied().flatten() {
-                                    let goal = ed.goal.unwrap_or(c.along);
-                                    let want = if *key == Key::ArrowUp { c.line.checked_sub(1) } else { Some(c.line + 1) };
-                                    let best = want.and_then(|l| g.carets.iter().enumerate().filter_map(|(r, cc)| cc.filter(|cc| cc.line == l).map(|cc| (r, (cc.along - goal).abs())))
-                                        .min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0));
-                                    let to = best.unwrap_or(if *key == Key::ArrowUp { 0 } else { n });
-                                    go(&mut ed, to, true);
-                                    ed.goal = Some(goal);
-                                }
-                            }
-                            _ => {}
-                        }
+                        changed |= ed.cur.key(key, modifiers.shift, text, spans, g);
                     }
                     _ => {}
                 }
@@ -1118,12 +1043,12 @@ impl App {
         }
         // selection et curseur (positions de cette image ; apres une frappe, elles suivent a l'image suivante)
         let p = painter.with_clip_rect(viewport);
-        let fresh = !changed && g.carets.len() == n + 1;
+        let fresh = !changed && g.0.len() == n + 1;
         if fresh {
-            let sel = ed.sel();
-            let mut prev: Option<SheetCaret> = None;
+            let sel = ed.cur.sel();
+            let mut prev: Option<Caret> = None;
             for r in sel.start..=sel.end {
-                let Some(c) = g.carets[r] else { continue };
+                let Some(c) = g.0[r] else { continue };
                 // surlignage : quadrilatere entre deux curseurs de la meme ligne (penche avec le texte tourne)
                 if let Some(a) = prev { if a.line == c.line {
                     let q = vec![to_screen(a.top.0, a.top.1), to_screen(c.top.0, c.top.1), to_screen(c.bot.0, c.bot.1), to_screen(a.bot.0, a.bot.1)];
@@ -1131,7 +1056,7 @@ impl App {
                 } }
                 prev = Some(c);
             }
-            if let Some(c) = g.carets[ed.caret] {
+            if let Some(c) = g.0[ed.cur.caret] {
                 let (a, b) = (to_screen(c.top.0, c.top.1), to_screen(c.bot.0, c.bot.1));
                 // trait visible sur fond clair comme sur fond sombre ; clignote quand l'apercu a le focus
                 let on = !resp.has_focus() || (ctx.input(|i| i.time) * 1.6).fract() < 0.6;
@@ -1146,7 +1071,7 @@ impl App {
         p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.5_f32, Color32::from_rgb(70, 140, 255)), 5.0, 3.0));
         // barre de mise en forme au-dessus du cadre (en dessous s'il touche le haut de la vue)
         let pos = if frame.min.y - 36.0 >= viewport.min.y { pos2(frame.min.x, frame.min.y - 36.0) } else { pos2(frame.min.x, frame.max.y + 6.0) };
-        let sel = Some(ed.sel()).filter(|r| !r.is_empty() && r.end <= text.chars().count());
+        let sel = Some(ed.cur.sel()).filter(|r| !r.is_empty() && r.end <= text.chars().count());
         egui::Area::new(egui::Id::new("jaquette_texte_outils")).order(egui::Order::Foreground).fixed_pos(pos).constrain_to(viewport).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
                 ui.horizontal(|ui| {

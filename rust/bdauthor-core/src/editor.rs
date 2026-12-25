@@ -436,6 +436,127 @@ pub fn set_rect(it: &mut Item, orig: &Item, rect: (i32, i32, i32, i32)) {
     }
 }
 
+/// Glissement a la souris en cours dans l'editeur de menus : element `idx` tenu par `handle` depuis le point `start` du plan.
+#[derive(Debug, Clone)]
+pub struct ItemDrag {
+    idx: usize,
+    handle: Handle,
+    start: (f32, f32),
+    orig: Item,
+    /// autres elements deplaces avec celui-ci (selection multiple) : (rang, etat d'origine)
+    group: Vec<(usize, Item)>,
+}
+
+/// Aides pendant un glissement et touches tenues.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DragAid {
+    /// pas de la grille (0 : aucune)
+    pub grid: i32,
+    /// aimantation aux bords et centres de l'ecran et des autres elements
+    pub guides: bool,
+    /// echelle de l'apercu (points par unite du plan), pour les distances d'aimantation
+    pub scale: f32,
+    /// proportions gardees, ou angles par pas (15 degres pour un element, 45 pour une ligne)
+    pub shift: bool,
+    /// pas d'aimantation aux reperes
+    pub alt: bool,
+}
+
+impl ItemDrag {
+    /// Debut du glissement de l'element `idx`. Un deplacement emmene les elements utilisables de `others`.
+    pub fn new(items: &[Item], idx: usize, handle: Handle, start: (f32, f32), others: &[usize], usable: &dyn Fn(usize) -> bool) -> ItemDrag {
+        let group = if handle != Handle::Body { Vec::new() } else {
+            others.iter().filter(|&&e| e < items.len() && usable(e)).map(|&e| (e, items[e].clone())).collect()
+        };
+        ItemDrag { idx, handle, start, orig: items[idx].clone(), group }
+    }
+
+    /// Le pointeur est en `p` (plan) : tout est calcule depuis le depart, sans derive. Rend vrai si l'apercu est a refaire, et les
+    /// lignes d'aimantation trouvees (abscisse, ordonnee). Seuls les elements `usable` attirent.
+    pub fn update(&self, items: &mut [Item], usable: &dyn Fn(usize) -> bool, p: (f32, f32), aid: &DragAid) -> (bool, (Option<i32>, Option<i32>)) {
+        if self.idx >= items.len() { return (false, (None, None)); }
+        let (dx, dy) = (p.0 - self.start.0, p.1 - self.start.1);
+        if self.handle == Handle::Rotate { return (self.turn(&mut items[self.idx], p, aid), (None, None)); }
+        let near = |px: f32| (px / aid.scale).round().max(1.0) as i32;
+        if self.handle != Handle::Body && line_handles(&self.orig).is_some() {
+            // l'autre extremite de la ligne attire toujours (horizontale ou verticale exacte), sauf avec Alt
+            let (xs, ys) = if aid.guides { self.lines(items, usable) } else { (Vec::new(), Vec::new()) };
+            let lines = (!aid.alt).then_some((&xs[..], &ys[..], near(8.0)));
+            let (m, gx, gy) = move_line_end(&self.orig, self.handle, dx, dy, aid.grid, lines, aid.shift);
+            let it = &mut items[self.idx];
+            (it.x, it.y, it.w, it.h) = (m.x, m.y, m.w, m.h);
+            it.kind = m.kind;
+            return (true, (gx, gy));
+        }
+        let (r, guides) = self.rect(items, usable, (dx, dy), aid, near(6.0));
+        set_rect(&mut items[self.idx], &self.orig, r);
+        let (gdx, gdy) = (r.0 - self.orig.x, r.1 - self.orig.y);
+        for (i, o) in &self.group {
+            if let Some(it) = items.get_mut(*i) {
+                (it.x, it.y) = (o.x + gdx, o.y + gdy);
+                keep_in_plane(it);
+            }
+        }
+        (true, guides)
+    }
+
+    fn turn(&self, it: &mut Item, p: (f32, f32), aid: &DragAid) -> bool {
+        let o = &self.orig;
+        let c = (o.x as f64 + o.w as f64 / 2.0, o.y as f64 + o.h as f64 / 2.0);
+        let wide = |p: (f32, f32)| (p.0 as f64, p.1 as f64);
+        let a = crate::rotate::turned(o.angle(), c, wide(self.start), wide(p), aid.shift, aid.alt);
+        let changed = it.rot != a;
+        it.rot = a;
+        changed
+    }
+
+    /// Reperes de l'ecran et des autres elements.
+    fn lines(&self, items: &[Item], usable: &dyn Fn(usize) -> bool) -> (Vec<i32>, Vec<i32>) {
+        snap_lines(items.iter().enumerate().filter(|(j, _)| *j != self.idx && !self.group.iter().any(|g| g.0 == *j) && usable(*j)).map(|(_, it)| it))
+    }
+
+    /// Nouveau cadre de l'element deplace ou redimensionne, et lignes d'aimantation trouvees a moins de `thr`.
+    fn rect(&self, items: &[Item], usable: &dyn Fn(usize) -> bool, (dx, dy): (f32, f32), aid: &DragAid, thr: i32) -> ((i32, i32, i32, i32), (Option<i32>, Option<i32>)) {
+        let (orig, handle) = (&self.orig, self.handle);
+        let o = (orig.x, orig.y, orig.w, orig.h);
+        let body = handle == Handle::Body;
+        // une ligne peut etre parfaitement horizontale ou verticale (cote nul) ; pas de mode proportionnel pour elle
+        let min = if line_ends(orig).is_some() { 0 } else { 16 };
+        let ratio = aid.shift && min > 0;
+        let rotated = orig.is_rotated();
+        let r = if rotated { dragged_rotated(orig, handle, dx, dy, aid.grid, min, ratio) }
+            else if ratio { dragged_rect_ratio(o, handle, dx, dy, aid.grid, min) }
+            else { dragged_rect(o, handle, dx, dy, aid.grid, min) };
+        // ni un element tourne redimensionne, ni un coin aux proportions gardees ne s'aimantent
+        if !aid.guides || aid.alt || (!body && (rotated || (ratio && !handle.is_side()))) { return (r, (None, None)); }
+        let (xs, ys) = self.lines(items, usable);
+        if rotated {
+            // deplace, il s'aimante par son rectangle englobant
+            let mut t = orig.clone();
+            (t.x, t.y) = (r.0, r.1);
+            let bb = t.bbox();
+            let (b, gx, gy) = snap_item_rect(handle, bb, &xs, &ys, thr, min);
+            (t.x, t.y) = (t.x + b.0 - bb.0, t.y + b.1 - bb.1);
+            keep_in_plane(&mut t);
+            return ((t.x, t.y, t.w, t.h), (gx, gy));
+        }
+        let (mut r, gx, gy) = snap_item_rect(handle, r, &xs, &ys, thr, min);
+        if body { (r.0, r.1) = (r.0.clamp(0, (PLANE.0 - r.2).max(0)), r.1.clamp(0, (PLANE.1 - r.3).max(0))); }
+        (r, (gx, gy))
+    }
+}
+
+/// Rectangle de selection entre `a` et `b` : ajoute a `base` les elements utilisables qu'il touche.
+pub fn marquee(items: &[Item], usable: &dyn Fn(usize) -> bool, a: (f32, f32), b: (f32, f32), base: Vec<usize>) -> Vec<usize> {
+    let (x0, x1, y0, y1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+    let mut sel = base;
+    for (i, it) in items.iter().enumerate() {
+        let (bx, by, bw, bh) = it.bbox();
+        if usable(i) && (bx as f32) < x1 && ((bx + bw) as f32) > x0 && (by as f32) < y1 && ((by + bh) as f32) > y0 && !sel.contains(&i) { sel.push(i); }
+    }
+    sel
+}
+
 /// Deplace un element d'un cran dans la liste (ordre de superposition), sans sortir de son calque ; retourne son nouvel indice.
 /// `up` : vers l'arriere-plan (debut de liste).
 pub fn move_in_list(d: &mut PageDesign, idx: usize, up: bool) -> usize {

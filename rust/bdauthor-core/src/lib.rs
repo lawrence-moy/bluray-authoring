@@ -54,6 +54,7 @@ pub mod reader;
 pub mod rotate;
 pub mod style;
 pub mod subtitle;
+pub mod text_cursor;
 pub mod timecode;
 pub mod truehd;
 pub mod tiff;

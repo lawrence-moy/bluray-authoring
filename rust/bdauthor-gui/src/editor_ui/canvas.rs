@@ -391,8 +391,7 @@ impl App {
                         self.ed.extra_sel.clear();
                     }
                     self.ed.sel_item = Some(i);
-                    let group: Vec<(usize, Item)> = if h == Handle::Body { self.ed.extra_sel.iter().filter(|&&e| e < snapshot.len() && can(e)).map(|&e| (e, snapshot[e].clone())).collect() } else { Vec::new() };
-                    self.ed.drag = Some(DragState { idx: i, handle: h, start: (px, py), orig: snapshot[i].clone(), group });
+                    self.ed.drag = Some(ItemDrag::new(snapshot, i, h, (px, py), &self.ed.extra_sel, &can));
                 }
                 None => {
                     // depart dans le vide : rectangle de selection (Maj : s'ajoute a la selection actuelle)
@@ -407,94 +406,13 @@ impl App {
 
     /// Glissement en cours : deplacement, redimensionnement ou rotation. Retourne les lignes d'aimantation trouvees (x, y).
     fn drag_items(&mut self, c: &Canvas) -> (Option<i32>, Option<i32>) {
-        let Canvas { ctx, info, resp, .. } = *c;
-        let snapshot = &c.snapshot;
-        let k = c.view.k;
-        let to_plane = |p: egui::Pos2| c.view.to_plane(p);
-        let can = |i: usize| c.usable(i);
+        let (Some(d), Some(pos)) = (&self.ed.drag, c.resp.interact_pointer_pos()) else { return (None, None) };
+        let Some(page) = c.info.design_mut(&mut self.model.designs) else { return (None, None) };
+        let (shift, alt) = c.ctx.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let grid = if self.ed.snap { self.ed.snap_px.max(1) } else { 0 };
-        let mut guides = (None, None);
-        if let (Some(d), Some(pos)) = (&self.ed.drag, resp.interact_pointer_pos()) {
-            let (px, py) = to_plane(pos);
-            // Maj : redimensionnement proportionnel (le coin oppose reste fixe)
-            let ratio = ctx.input(|i| i.modifiers.shift);
-            let o = (d.orig.x, d.orig.y, d.orig.w, d.orig.h);
-            // une ligne peut etre parfaitement horizontale ou verticale (cote nul) ; pas de mode proportionnel pour elle
-            let min_side = if matches!(d.orig.kind, Kind::Shape { shape: bdauthor_core::cover::ShapeKind::Line, .. }) { 0 } else { 16 };
-            let ratio = ratio && min_side > 0;
-            // element tourne : deplacement de son rectangle englobant, redimensionnement dans ses axes
-            let rotated = d.orig.is_rotated();
-            let mut r = if d.handle == Handle::Rotate { o }
-                else if rotated { dragged_rotated(&d.orig, d.handle, px - d.start.0, py - d.start.1, grid, min_side, ratio) }
-                else if ratio { dragged_rect_ratio(o, d.handle, px - d.start.0, py - d.start.1, grid, 16) } else { dragged_rect(o, d.handle, px - d.start.0, py - d.start.1, grid, min_side) };
-            let orig = d.orig.clone();
-            let idx = d.idx;
-            let group = d.group.clone();
-            // poignee de rotation : angle de depart + angle parcouru autour du centre (Maj : pas de 15 degres ; sinon
-            // aimantation a 0, 90, 180 et -90 degres a 3 degres pres, sauf avec Alt)
-            let new_angle = (d.handle == Handle::Rotate).then(|| {
-                let c = (orig.x as f64 + orig.w as f64 / 2.0, orig.y as f64 + orig.h as f64 / 2.0);
-                let (from, to) = ((d.start.0 as f64, d.start.1 as f64), (px as f64, py as f64));
-                ctx.input(|i| bdauthor_core::rotate::turned(orig.angle(), c, from, to, i.modifiers.shift, i.modifiers.alt))
-            });
-            // aimantation aux bords et centres de l'ecran et des autres elements visibles (Alt : desactivee) ; un element
-            // tourne s'aimante par son rectangle englobant quand il est deplace (pas en redimensionnement)
-            if self.ed.guide_snap && d.handle != Handle::Rotate && !(rotated && d.handle != Handle::Body) && !(ratio && !d.handle.is_side() && d.handle != Handle::Body) && !ctx.input(|i| i.modifiers.alt) {
-                let others = snapshot.iter().enumerate().filter(|(j, _)| *j != idx && !group.iter().any(|g| g.0 == *j) && can(*j)).map(|(_, it)| it);
-                let (xs, ys) = snap_lines(others);
-                if rotated {
-                    let mut t = orig.clone();
-                    (t.x, t.y) = (r.0, r.1);
-                    let bb = t.bbox();
-                    let (b2, gx, gy) = snap_item_rect(Handle::Body, bb, &xs, &ys, (6.0 / k).round().max(1.0) as i32, min_side);
-                    (t.x, t.y) = (t.x + b2.0 - bb.0, t.y + b2.1 - bb.1);
-                    keep_in_plane(&mut t);
-                    r = (t.x, t.y, t.w, t.h);
-                    guides = (gx, gy);
-                } else {
-                    let (r2, gx, gy) = snap_item_rect(d.handle, r, &xs, &ys, (6.0 / k).round().max(1.0) as i32, min_side);
-                    if d.handle == Handle::Body {
-                        r = (r2.0.clamp(0, (1920 - r2.2).max(0)), r2.1.clamp(0, (1080 - r2.3).max(0)), r2.2, r2.3);
-                    } else {
-                        r = r2;
-                    }
-                    guides = (gx, gy);
-                }
-            }
-            // ligne : une extremite tiree, l'autre fixe (aimantee sur les reperes et sur l'autre bout ; Maj : pas de 45 degres)
-            let line_end = line_handles(&orig).filter(|_| d.handle != Handle::Body && d.handle != Handle::Rotate).map(|_| {
-                let others = snapshot.iter().enumerate().filter(|(j, _)| *j != idx && can(*j)).map(|(_, it)| it);
-                let (xs, ys) = snap_lines(others);
-                // reperes des autres elements si l'aimantation est active ; l'autre extremite de la ligne attire toujours
-                // (horizontale / verticale exacte), sauf avec Alt
-                let (xs, ys) = if self.ed.guide_snap { (xs, ys) } else { (Vec::new(), Vec::new()) };
-                let lines = (!ctx.input(|i| i.modifiers.alt)).then_some((&xs[..], &ys[..], (8.0 / k).round().max(1.0) as i32));
-                let (m, gx, gy) = move_line_end(&orig, d.handle, px - d.start.0, py - d.start.1, grid, lines, ctx.input(|i| i.modifiers.shift));
-                guides = (gx, gy);
-                m
-            });
-            let (gdx, gdy) = (r.0 - orig.x, r.1 - orig.y);
-            if let Some(dd) = info.design_mut(&mut self.model.designs) {
-                if let (Some(it), Some(a)) = (dd.items.get_mut(idx), new_angle) {
-                    if it.rot != a { it.rot = a; self.dirty = true; self.ed.edit_gen += 1; }
-                } else if let (Some(it), Some(m)) = (dd.items.get_mut(idx), &line_end) {
-                    (it.x, it.y, it.w, it.h) = (m.x, m.y, m.w, m.h);
-                    it.kind = m.kind.clone();
-                    self.dirty = true;
-                    self.ed.edit_gen += 1;
-                } else if let Some(it) = dd.items.get_mut(idx) {
-                    set_rect(it, &orig, r);
-                    self.dirty = true;
-                    self.ed.edit_gen += 1;
-                }
-                for (gi, go) in &group {
-                    if let Some(it) = dd.items.get_mut(*gi) {
-                        (it.x, it.y) = (go.x + gdx, go.y + gdy);
-                        keep_in_plane(it);
-                    }
-                }
-            }
-        }
+        let aid = DragAid { grid, guides: self.ed.guide_snap, scale: c.view.k, shift, alt };
+        let (changed, guides) = d.update(&mut page.items, &|i| c.usable(i), c.view.to_plane(pos), &aid);
+        if changed { self.dirty = true; self.ed.edit_gen += 1; }
         guides
     }
 
@@ -506,16 +424,11 @@ impl App {
         let to_plane = |p: egui::Pos2| c.view.to_plane(p);
         let can = |i: usize| c.usable(i);
         if let (Some((s0, base)), Some(pos)) = (self.ed.marquee.clone(), resp.interact_pointer_pos()) {
-            let (px, py) = to_plane(pos);
-            let (x0, x1, y0, y1) = (s0.0.min(px), s0.0.max(px), s0.1.min(py), s0.1.max(py));
-            let mut sel = base;
-            for (i, it) in snapshot.iter().enumerate() {
-                let (bx, by, bw, bh) = it.bbox();
-                if can(i) && (bx as f32) < x1 && ((bx + bw) as f32) > x0 && (by as f32) < y1 && ((by + bh) as f32) > y0 && !sel.contains(&i) { sel.push(i); }
-            }
+            let end = to_plane(pos);
+            let mut sel = marquee(snapshot, &can, s0, end, base);
             self.ed.sel_item = sel.pop();
             self.ed.extra_sel = sel;
-            let r = Rect::from_two_pos(to_screen(x0, y0), to_screen(x1, y1));
+            let r = Rect::from_two_pos(to_screen(s0.0, s0.1), to_screen(end.0, end.1));
             painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(120, 190, 255, 30));
             painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(120, 190, 255)));
         }

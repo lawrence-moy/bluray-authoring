@@ -112,7 +112,7 @@ impl App {
         if *text != old_text { fx.spans = bdauthor_core::rich::after_edit(&fx.spans, &old_text, text); }
         // mise en forme de la selection (celle de la feuille quand on y edite ce texte)
         let sel = match on_sheet {
-            Some(e) => Some(e.sel()).filter(|r| !r.is_empty() && r.end <= text.chars().count()),
+            Some(e) => Some(e.cur.sel()).filter(|r| !r.is_empty() && r.end <= text.chars().count()),
             None => text_selection(ui.ctx(), edit_id, text.chars().count()),
         };
         ui.horizontal(|ui| {

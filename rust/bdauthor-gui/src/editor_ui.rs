@@ -4,7 +4,7 @@ use crate::App;
 use bdauthor_core::design::{Align, Item, Kind, NavAction, NavLink, PageDesign, SlotReturn, Target};
 use bdauthor_core::arrange::ItemAlign;
 use bdauthor_core::history::History;
-use bdauthor_core::editor::{MenuId, sim_buttons, align_items, add_layer, dragged_rect, dragged_rect_ratio, free_spot, handle_edges, hit_test_where, line_ends, line_handles, move_line_end, insert_item, dragged_rotated, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, move_item, move_layer, remove_layer, set_rect, snap_item_rect, snap_lines, video_title, Handle, PageInfo, PageRef};
+use bdauthor_core::editor::{DragAid, ItemDrag, marquee, MenuId, sim_buttons, align_items, add_layer, free_spot, handle_edges, hit_test_where, line_ends, line_handles, insert_item, keep_in_plane, item_corners, item_point, rotate_handle, rotate_handle_base, move_item, move_layer, remove_layer, video_title, Handle, PageInfo, PageRef};
 use bdauthor_core::ffmpeg::{extract_thumbnail_rgba, probe, Tools};
 use bdauthor_core::palette::RgbaImage;
 use bdauthor_render::{cover_resize, PreviewSlot};
@@ -22,15 +22,6 @@ const PREVIEW: (u32, u32) = (960, 540);
 pub(crate) fn abs_path(base: &Path, f: &str) -> PathBuf {
     let p = Path::new(f);
     if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
-}
-
-pub(crate) struct DragState {
-    pub idx: usize,
-    pub handle: Handle,
-    pub start: (f32, f32),
-    pub orig: Item,
-    /// autres elements deplaces avec celui-ci (selection multiple) : (rang, etat d'origine)
-    pub group: Vec<(usize, Item)>,
 }
 
 pub(crate) enum Job {
@@ -393,7 +384,7 @@ pub(crate) struct EditorUi {
     pub(crate) tree_layers_closed: HashSet<(usize, u32)>,
     /// page en cours de renommage : (indice, nom saisi)
     pub(crate) page_edit: Option<(usize, String)>,
-    pub(crate) drag: Option<DragState>,
+    pub(crate) drag: Option<ItemDrag>,
     pub(crate) snap: bool,
     /// pas de l'aimantation a la grille, en pixels
     pub(crate) snap_px: i32,

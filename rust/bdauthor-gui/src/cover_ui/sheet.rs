@@ -445,12 +445,11 @@ impl App {
 
     /// Clic ou debut de glissement : texte en cours d'edition, poignee, element ou rectangle de selection. Retourne les positions du
     /// curseur dans le texte edite.
-    fn sheet_press(&mut self, ui: &egui::Ui, s: &Sheet, doc: &mut dyn SheetDoc, skip_input: bool) -> SheetTextGeom {
+    fn sheet_press(&mut self, ui: &egui::Ui, s: &Sheet, doc: &mut dyn SheetDoc, skip_input: bool) -> Carets {
         let Sheet { ctx, resp, hover_vp, vars, .. } = *s;
         let layers = &s.layers;
         let selection = &s.selection;
         let SheetView { k, .. } = s.view;
-        let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let to_mm = |p: egui::Pos2| s.view.to_mm(p);
         let handle_at = |p: egui::Pos2, it: &CoverItem| s.view.handle_at(p, it);
         let usable = |it: &CoverItem| usable(layers, it);
@@ -489,7 +488,7 @@ impl App {
         if let Some(ed) = self.cover.text_edit.as_mut() {
             if ed.dragging {
                 if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
-                    if let Some(r) = tgeom.hit(p, &to_screen) { ed.caret = r; }
+                    if let Some(r) = tgeom.nearest(to_mm(p)) { ed.cur.caret = r; }
                 }
                 if resp.drag_stopped() || !ctx.input(|i| i.pointer.primary_down()) { ed.dragging = false; }
             }
@@ -498,25 +497,22 @@ impl App {
     }
 
     /// Clic (ou debut de glissement) dans le texte edite : place le curseur, ou selectionne un mot.
-    fn text_click(&mut self, s: &Sheet, doc: &dyn SheetDoc, tgeom: &SheetTextGeom, press: Option<egui::Pos2>) {
+    fn text_click(&mut self, s: &Sheet, doc: &dyn SheetDoc, tgeom: &Carets, press: Option<egui::Pos2>) {
         let Sheet { ctx, resp, .. } = *s;
-        let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let shift = ctx.input(|i| i.modifiers.shift);
         let started = resp.drag_started();
         let p = if started { press } else { resp.interact_pointer_pos() };
         if let (Some(ed), Some(p)) = (self.cover.text_edit.as_mut(), p) {
-            let r = tgeom.hit(p, &to_screen).unwrap_or(ed.caret);
+            let r = tgeom.nearest(s.view.to_mm(p)).unwrap_or(ed.cur.caret);
             if !started && resp.double_clicked() {
                 if let CoverKind::Text { text, .. } = &doc.items()[ed.item].kind {
                     let (a, b) = word_around(text, r);
-                    (ed.anchor, ed.caret) = (a, b);
+                    ed.cur = TextCursor::select(a, b);
                 }
             } else {
-                ed.caret = r;
-                if !shift { ed.anchor = r; }
+                ed.cur.go(r, shift);
                 ed.dragging = started;
             }
-            ed.goal = None;
         }
         resp.request_focus();
     }
@@ -568,7 +564,6 @@ impl App {
         let layers = &s.layers;
         let selection = &s.selection;
         let SheetView { viewport, .. } = s.view;
-        let to_screen = |x: f64, y: f64| s.view.to_screen(x, y);
         let hit = |p: egui::Pos2, items: &[CoverItem]| s.view.hit(p, items, layers);
         let extend = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
         self.cover.text_edit = None;
@@ -591,9 +586,9 @@ impl App {
                     // double clic sur un texte : edition sur la feuille, le mot double-clique selectionne
                     if let CoverKind::Text { text, .. } = &doc.items()[i].kind {
                         let g = self.sheet_text_geom(&*doc, i, &vars);
-                        let r = g.hit(p, &to_screen).unwrap_or(text.chars().count());
+                        let r = g.nearest(s.view.to_mm(p)).unwrap_or(text.chars().count());
                         let (a, b) = word_around(text, r);
-                        self.cover.text_edit = Some(SheetTextEdit { page: self.cover.page, item: i, caret: b, anchor: a, dragging: false, goal: None, focused: true });
+                        self.cover.text_edit = Some(SheetTextEdit { page: self.cover.page, item: i, cur: TextCursor::select(a, b), dragging: false, focused: true });
                         resp.request_focus();
                     }
                 }

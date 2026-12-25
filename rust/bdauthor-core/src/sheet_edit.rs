@@ -28,7 +28,7 @@ pub fn item_bbox(it: &CoverItem) -> Rect { rotate::bbox(frame(it), item_angle(it
 pub fn usable(layers: &[CoverLayer], it: &CoverItem) -> bool { layer_state(layers, it.layer) == (true, false) }
 
 /// Distance du point `p` au segment [a, b].
-fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
+pub(crate) fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     let t = if l2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
