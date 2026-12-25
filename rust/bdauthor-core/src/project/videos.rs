@@ -139,10 +139,22 @@ pub(super) fn encode_videos(job: &Settings, tracks: &Tracks, rates: &Rates, tmp:
 /// Pistes audio d'une video (chemins complets), leurs langues, et leur signature pour la cle du cache.
 struct VideoTracks { tracks: Vec<AudioTrackCfg>, langs: Vec<[u8; 3]>, sig: String }
 
+/// Sans piste choisie : la premiere piste du fichier, dans la langue du disque.
+fn default_audio(job: &Settings) -> VideoTracks {
+    VideoTracks { tracks: Vec::new(), langs: vec![job.lang], sig: if job.eopts.normalize_audio { "N".to_string() } else { String::new() } }
+}
+
+/// Clip d'un film sans reglage propre (sequence d'ouverture), pris dans le cache ou encode comme les videos du disque : volume
+/// normalise si le projet le demande, x264 si l'encodeur materiel echoue.
+pub(super) fn film_clip(job: &Settings, src: &Path, info: &ffmpeg::VideoInfo, span: (f64, f64), files: &DiscWriter, env: &mut BuildEnv) -> Result<PathBuf> {
+    let mut one = OneVideo { job, src, info, audio: default_audio(job), opts: job.eopts.clone(), target_kbps: None, span };
+    match one.cached()? { Some(f) => Ok(f), None => one.encode(&mut false, files, env) }
+}
+
 fn video_audio(job: &Settings, tracks: &Tracks, i: usize, src: &Path, env: &BuildEnv) -> Result<VideoTracks> {
     let normalize = job.eopts.normalize_audio;
     let Some(pl) = &tracks.audio else {
-        return Ok(VideoTracks { tracks: Vec::new(), langs: vec![job.lang], sig: if normalize { "N".to_string() } else { String::new() } });
+        return Ok(default_audio(job));
     };
     let mut t = pl.videos[i].tracks.clone();
     for x in &mut t {
@@ -220,7 +232,7 @@ struct OneVideo<'a> {
 }
 
 impl OneVideo<'_> {
-    fn cache_key(&self, opts: &EncodeOpts) -> Result<String> { cache_key_with(self.src, self.job.lang, opts, self.info, &self.audio.sig) }
+    fn cache_key(&self, opts: &EncodeOpts) -> Result<String> { cache_key(self.src, self.job.lang, opts, self.info, &self.audio.sig) }
 
     /// Clip deja encode avec ces options.
     fn cached(&self) -> Result<Option<PathBuf>> {
@@ -396,12 +408,8 @@ fn audio_signature(tracks: &[crate::audio::AudioTrackCfg], langs: &[[u8; 3]]) ->
     s
 }
 
-pub(super) fn cache_key(path: &Path, lang: [u8; 3], o: &EncodeOpts, info: &ffmpeg::VideoInfo) -> Result<String> {
-    cache_key_with(path, lang, o, info, "")
-}
-
 /// `extra` : reglages audio propres a la video (pistes, langues) ; vide : meme cle qu'avant leur apparition.
-fn cache_key_with(path: &Path, lang: [u8; 3], o: &EncodeOpts, info: &ffmpeg::VideoInfo, extra: &str) -> Result<String> {
+fn cache_key(path: &Path, lang: [u8; 3], o: &EncodeOpts, info: &ffmpeg::VideoInfo, extra: &str) -> Result<String> {
     let md = std::fs::metadata(path)?;
     let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());

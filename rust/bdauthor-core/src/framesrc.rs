@@ -1,7 +1,7 @@
 //! Images d'une video pour les fenetres d'apercu (editeur de chapitres, selecteur d'image du widget « Image de la video »,
 //! apercu des sous-titres) : sondage de la video, extraction d'images en arriere-plan avec memoire, vignettes d'une frise.
 //! Rien ici ne depend de l'interface : les fenetres ne font que dessiner ce que ce module leur rend.
-use crate::ffmpeg::{extract_frame_rgba, extract_frames_rgba, extract_thumbnail_rgba, probe, stream_range_keyframes, Tools};
+use crate::ffmpeg::{extract_frame_rgba, extract_frames_rgba, extract_screen_rgba, probe, stream_range_keyframes, Tools};
 use crate::palette::RgbaImage;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub fn scaled_height(src: (u32, u32), w: u32) -> u32 {
 /// Taille a laquelle on extrait l'image entiere d'une video pour un element « Image de la video » (1920 de large, proportions de la video).
 pub fn full_frame_size(tools: &Tools, src: &Path) -> crate::ffmpeg::Result<(u32, u32)> {
     let i = probe(tools, src)?;
-    Ok((1920, scaled_height((i.width, i.height), 1920)))
+    Ok((1920, scaled_height(i.display_size(), 1920)))
 }
 
 /// Ecrit dans `dst` (PNG) l'image de la video `src` (de duree `duration_s`) a l'instant `fr.at`, prise a la taille `size` puis
@@ -47,7 +47,7 @@ pub fn probe_async(file: &Path, view_w: u32) -> Receiver<Result<VideoMeta, Strin
         let r = Tools::locate().map_err(|e| e.to_string()).and_then(|t| probe(&t, &file).map_err(|e| e.to_string())).map(|i| VideoMeta {
             duration: i.duration_s,
             fps: if i.fps() > 1.0 { i.fps() } else { 25.0 },
-            size: (view_w, scaled_height((i.width, i.height), view_w)),
+            size: (view_w, scaled_height(i.display_size(), view_w)),
         });
         let _ = tx.send(r);
     });
@@ -59,8 +59,8 @@ pub fn probe_async(file: &Path, view_w: u32) -> Receiver<Result<VideoMeta, Strin
 pub enum Fit {
     /// mise a l'echelle simple (la taille demandee suit les proportions de la video)
     Stretch,
-    /// l'image remplit la taille demandee, l'excedent est rogne (fond 16/9 d'une video d'autres proportions)
-    Cover,
+    /// l'image telle qu'elle sera sur le disque : entiere dans un ecran 16/9, avec ses bandes noires
+    Screen,
 }
 
 /// Image demandee : numero choisi par l'appelant (numero d'image, milliseconde...) et taille.
@@ -96,7 +96,7 @@ impl FrameLoader {
                 let out = match &tools {
                     Ok(tl) => match fit {
                         Fit::Stretch => extract_frame_rgba(tl, &src, r.t, r.key.1, true),
-                        Fit::Cover => extract_thumbnail_rgba(tl, &src, r.key.1, Some(r.t), 0.0),
+                        Fit::Screen => extract_screen_rgba(tl, &src, r.key.1, r.t),
                     }
                     .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
@@ -370,7 +370,7 @@ pub fn prefetch_strips(files: Vec<PathBuf>) {
         for f in files {
             let Ok(i) = probe(&tools, &f) else { continue };
             if i.duration_s <= 0.0 { continue; }
-            let size = strip_thumb_size((VIEW_W, scaled_height((i.width, i.height), VIEW_W)));
+            let size = strip_thumb_size((VIEW_W, scaled_height(i.display_size(), VIEW_W)));
             let (tx, _rx) = channel();
             run_strip(f, 0.0, i.duration_s, STRIP_N, size, false, strip_order(STRIP_N, 0.0, i.duration_s, None), tx, true, 2);
         }

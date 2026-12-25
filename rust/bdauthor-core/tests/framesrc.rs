@@ -71,7 +71,7 @@ fn probe_loader_and_strip() {
     assert!(!fl.want(9999, 999.0, m.size) && !fl.busy());
 
     // fond 16/9 d'une video d'autres proportions : taille exacte demandee
-    let mut cv = FrameLoader::start(&src, Fit::Cover, 2);
+    let mut cv = FrameLoader::start(&src, Fit::Screen, 2);
     cv.want(1000, 1.0, (128, 72));
     assert!(wait(|| { cv.poll(); cv.get(1000, (128, 72)).is_some() }));
     assert_eq!(cv.get(1000, (128, 72)).unwrap().data.len(), 128 * 72 * 4);
@@ -87,10 +87,10 @@ fn probe_loader_and_strip() {
 }
 
 #[test]
-fn stream_cover_fills_requested_size() {
+fn stream_screen_fills_requested_size() {
     use bdauthor_core::ffmpeg::FrameStream;
     let Some((tools, src, dir)) = source("stream") else { eprintln!("ffmpeg absent : test ignore"); return };
-    // source 16/9 rognee en carre : la taille demandee est respectee
+    // source 16/9 dans un carre, entre des bandes noires : la taille demandee est respectee
     let fs = FrameStream::start_fit(&tools, &src, 1.0, (72, 72), true).unwrap();
     let img = fs.rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!((img.width, img.height, img.data.len()), (72, 72, 72 * 72 * 4));
@@ -320,3 +320,29 @@ fn batch_extraction_matches_single_extraction() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Pixels non carres et video tournee : les images d'apercu ont les proportions affichees, et un carre y reste carre.
+#[test]
+fn frames_keep_the_displayed_proportions() {
+    use bdauthor_core::ffmpeg::{extract_frame_rgba, extract_screen_rgba, extract_thumbnail_rgba, probe, Tools};
+    let Some((tools, _, dir)) = source("proportions") else { eprintln!("ffmpeg absent : test ignore"); return };
+    let run = |a: &[&str]| assert!(std::process::Command::new(&tools.ffmpeg).args(["-y", "-v", "error"]).args(a).status().unwrap().success(), "{a:?}");
+    let _: &Tools = &tools;
+    // (largeur, hauteur du carre dans le fichier, taille, pixel, rotation) -> hauteur pour 960 de large
+    for (k, (bw, bh, size, sar, rot, height)) in [(150, 200, "1440x1080", "4/3", "0", 540), (200, 200, "1280x720", "1", "90", 1706), (150, 160, "720x576", "16/15", "0", 720)].into_iter().enumerate() {
+        let (flat, src) = (dir.join(format!("p{k}.mp4")), dir.join(format!("v{k}.mp4")));
+        run(&["-f", "lavfi", "-i", &format!("color=c=blue:size={size}:rate=25:duration=0.4"), "-vf",
+              &format!("drawbox=x=(iw-{bw})/2:y=(ih-{bh})/2:w={bw}:h={bh}:color=white:t=fill,setsar={sar}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", flat.to_str().unwrap()]);
+        run(&["-display_rotation", rot, "-i", flat.to_str().unwrap(), "-c", "copy", src.to_str().unwrap()]);
+        let i = probe(&tools, &src).unwrap();
+        assert_eq!(scaled_height(i.display_size(), 960), height, "{size} {:?}", i.display_size());
+        let full = extract_frame_rgba(&tools, &src, 0.1, (960, height), true).unwrap();
+        let screen = extract_screen_rgba(&tools, &src, (960, 540), 0.1).unwrap();
+        let thumb = extract_thumbnail_rgba(&tools, &src, (480, 270), Some(0.1), 0.4).unwrap();
+        for (what, im) in [("entiere", full), ("ecran", screen), ("vignette", thumb)] {
+            let w = (0..im.width).filter(|&x| im.pixel(x, im.height / 2)[0] > 128).count() as i32;
+            let h = (0..im.height).filter(|&y| im.pixel(im.width / 2, y)[0] > 128).count() as i32;
+            assert!(w > 20 && (w - h).abs() <= 3, "{size} {rot} {what} : {w} x {h}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

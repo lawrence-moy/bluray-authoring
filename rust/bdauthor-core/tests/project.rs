@@ -437,6 +437,11 @@ fn home_intro_and_play_all() {
     let m = bdauthor_core::mpls::Mpls::parse(&std::fs::read(root.join(format!("PLAYLIST/{pl_all:05}.mpls"))).unwrap()).unwrap();
     assert_eq!(m.playitems.iter().map(|p| p.clip.as_str()).collect::<Vec<_>>(), vec!["00000", "00001"]);
     assert_eq!(m.marks.iter().map(|k| k.playitem_ref).collect::<Vec<_>>(), vec![0, 0, 1]);
+    // volume normalise demande apres coup : l'ouverture est refaite comme les videos, pas reprise du cache ; ensuite elle y reste
+    std::fs::write(dir.join("projet.json"), proj.replace(r#""preset": "ultrafast""#, r#""preset": "ultrafast", "normalize_audio": true"#)).unwrap();
+    let measures = |logs: Vec<String>| logs.iter().filter(|l| *l == bdauthor_core::i18n::tr("   measuring the volume of the audio ...")).count();
+    assert_eq!(measures(build_in(&tools, &dir, "out2").1), 3);
+    assert_eq!(measures(build_in(&tools, &dir, "out2").1), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1083,17 +1088,19 @@ fn unavailable_hardware_encoder_falls_back_to_x264() {
           "-preset", "ultrafast", "-c:a", "aac", "-shortest", dir.join("a.mp4").to_str().unwrap()]);
     run(&["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24000/1001:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
           "-preset", "ultrafast", "-c:a", "aac", "-shortest", dir.join("b.mp4").to_str().unwrap()]);
+    run(&["-i", dir.join("b.mp4").to_str().unwrap(), "-c", "copy", dir.join("intro.mp4").to_str().unwrap()]);
     std::fs::write(dir.join("projet.json"), r##"{ "title": "Materiel", "language": "fra", "videos": [ {"file": "a.mp4"}, {"file": "b.mp4"} ],
-      "encoding": {"preset": "ultrafast"}, "menu": {"background_seconds": 2} }"##).unwrap();
+      "encoding": {"preset": "ultrafast"}, "menu": {"background_seconds": 2, "intro": "intro.mp4"} }"##).unwrap();
     let Some(hw) = common::missing_hardware(&tools) else { eprintln!("tous les encodeurs materiels marchent ici : test ignore"); return };
     let name = bdauthor_core::i18n::tr(hw.label());
-    // encodeur materiel choisi, absent ici : la premiere video repasse par x264, la seconde y va directement
+    // encodeur materiel choisi, absent ici : la premiere video repasse par x264, la seconde y va directement ; la sequence d'ouverture
+    // se rabat elle aussi sur x264
     bdauthor_core::hwenc::set_video_encoder(hw, false);
     let (info, logs) = build_in(&tools, &dir, "out");
     bdauthor_core::hwenc::set_video_encoder(bdauthor_core::hwenc::VideoEncoder::X264, false);
     assert!(info.report.ok(), "{}", info.report.render());
     assert!(logs.iter().any(|l| l.contains(name)), "{logs:?}");
-    assert_eq!(logs.iter().filter(|l| l.contains("x264") && l.contains(name) && l.contains("ffmpeg")).count(), 1, "{logs:?}");
+    assert_eq!(logs.iter().filter(|l| l.contains("x264") && l.contains(name) && l.contains("ffmpeg")).count(), 2, "{logs:?}");
     // aucun clip ne porte la mention de l'encodeur materiel
     assert!(!logs.iter().any(|l| l.contains(&format!("({name})"))), "{logs:?}");
     let _ = std::fs::remove_dir_all(&dir);

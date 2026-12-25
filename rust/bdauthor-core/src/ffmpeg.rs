@@ -199,6 +199,12 @@ impl VideoInfo {
     }
     /// L'image remplit un ecran 16/9, a 1 % pres (1920x1088, 854x480...) ; sinon elle est encadree de bandes noires.
     pub fn fills_screen(&self) -> bool { (self.aspect() / SCREEN - 1.0).abs() < 0.01 }
+    /// Taille affichee : pixels carres, et tournee comme a l'ecran (celle des images decodees en gardant leurs proportions).
+    pub fn display_size(&self) -> (u32, u32) {
+        let (w, h) = if self.rotation.rem_euclid(180) == 90 { (self.height, self.width) } else { (self.width, self.height) };
+        if self.sar <= 0.0 || w == 0 || h == 0 { return (w, h); }
+        ((h as f64 * self.aspect()).round() as u32, h)
+    }
     /// Hauteur a donner a `pick_target` quand on ne garde pas la largeur : 1080 au moins pour une source haute definition.
     pub fn format_height(&self) -> u32 { if is_hd(self.width, self.height) { self.height.max(1080) } else { self.height } }
 }
@@ -802,7 +808,7 @@ pub fn encode_to_ts_tracks(
     Ok(tg)
 }
 
-/// Image fixe -> clip video seul (sans audio) de `seconds` secondes au format `size`.
+/// Image fixe -> clip video seul (sans audio) de `seconds` secondes au format `size` (l'image le remplit, l'excedent est rogne).
 pub fn make_still_ts(
     tools: &Tools,
     image: &Path,
@@ -813,7 +819,7 @@ pub fn make_still_ts(
     opts: &EncodeOpts,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let vf = format!("scale={}:{}:out_color_matrix=bt709:out_range=tv,format=yuv420p", size.0, size.1);
+    let vf = format!("{},format=yuv420p", cover_filter(size, "a", ":out_color_matrix=bt709:out_range=tv"));
     let mut a: Vec<String> = ["-loop", "1", "-framerate"].iter().map(|x| x.to_string()).collect();
     a.push(fps.to_string());
     a.push("-t".into());
@@ -879,8 +885,8 @@ pub fn make_menu_bg_ts(
         next - 1
     });
     let mut fc = format!(
-        "[0:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop={w}:{h},setsar=1[b]",
-        w = size.0, h = size.1
+        "[0:v]fps={fps},{}[b]",
+        cover_filter(size, if matches!(visual, BgVisual::Image(_)) { "a" } else { "dar" }, ":out_color_matrix=bt709:out_range=tv")
     );
     let mut last = "b".to_string();
     if let Some(i) = layer_idx {
@@ -905,10 +911,21 @@ pub fn make_menu_bg_ts(
     run_ffmpeg(tools, &a, seconds, &mut |_| {}, cancel)
 }
 
+/// Filtre : l'image remplit `size` sans deformation, l'excedent est rogne. `ratio` : `dar` pour une video (pixels non carres compris),
+/// `a` pour une image fixe (comme le moteur de dessin, qui ne connait que ses pixels). `more` : autres options de `scale`.
+fn cover_filter((w, h): (u32, u32), ratio: &str, more: &str) -> String {
+    format!("scale=w='max({w},trunc({h}*{ratio}/2+0.5)*2)':h='max({h},trunc({w}/{ratio}/2+0.5)*2)'{more},crop={w}:{h},setsar=1")
+}
+
+/// Filtre : l'image entiere dans `size`, sans deformation, entre des bandes noires.
+fn bars_filter((w, h): (u32, u32)) -> String {
+    format!("scale=w='min({w},trunc({h}*dar/2+0.5)*2)':h='min({h},trunc({w}/dar/2+0.5)*2)',pad={w}:{h}:'(ow-iw)/2':'(oh-ih)/2':color=black,setsar=1")
+}
+
 /// Une image de la video, redimensionnee et rognee (sans deformation) a `size`. `at` en secondes (defaut : 25 % de la duree, 1 s au plus).
 pub fn extract_thumbnail(tools: &Tools, src: &Path, dst_png: &Path, size: (u32, u32), at: Option<f64>, duration_s: f64) -> Result<()> {
     let t = at.unwrap_or_else(|| (duration_s * 0.25).min(1.0));
-    let vf = format!("scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1}", size.0, size.1);
+    let vf = cover_filter(size, "dar", "");
     let a: Vec<String> = vec![
         "-ss".into(), format!("{t:.3}"), "-i".into(), s(src), "-frames:v".into(), "1".into(), "-vf".into(), vf, s(dst_png),
     ];
@@ -918,7 +935,15 @@ pub fn extract_thumbnail(tools: &Tools, src: &Path, dst_png: &Path, size: (u32, 
 /// Comme `extract_thumbnail`, mais retourne les pixels RGBA (aucun fichier image intermediaire a decoder).
 pub fn extract_thumbnail_rgba(tools: &Tools, src: &Path, size: (u32, u32), at: Option<f64>, duration_s: f64) -> Result<crate::palette::RgbaImage> {
     let t = at.unwrap_or_else(|| (duration_s * 0.25).min(1.0));
-    let vf = format!("scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1}", size.0, size.1);
+    extract_filtered_rgba(tools, src, size, cover_filter(size, "dar", ""), t)
+}
+
+/// L'image de la video telle qu'elle sera sur le disque : entiere, dans un ecran 16/9 de `size`, avec ses bandes noires.
+pub fn extract_screen_rgba(tools: &Tools, src: &Path, size: (u32, u32), t: f64) -> Result<crate::palette::RgbaImage> {
+    extract_filtered_rgba(tools, src, size, bars_filter(size), t)
+}
+
+fn extract_filtered_rgba(tools: &Tools, src: &Path, size: (u32, u32), vf: String, t: f64) -> Result<crate::palette::RgbaImage> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!("bdauthor_thumb_{}_{nanos}.rgba", std::process::id()));
     let a: Vec<String> = vec![
@@ -1066,15 +1091,15 @@ impl FrameStream {
         FrameStream::start_fit(tools, src, t, size, false)
     }
 
-    /// Comme `start` ; `cover` : l'image remplit `size` et l'excedent est rogne (sans deformation), comme `extract_thumbnail_rgba`.
-    pub fn start_fit(tools: &Tools, src: &Path, t: f64, size: (u32, u32), cover: bool) -> Result<FrameStream> {
-        FrameStream::start_paced(tools, src, t, size, cover, true)
+    /// Comme `start` ; `screen` : l'image telle qu'elle sera sur le disque, avec ses bandes noires, comme `extract_screen_rgba`.
+    pub fn start_fit(tools: &Tools, src: &Path, t: f64, size: (u32, u32), screen: bool) -> Result<FrameStream> {
+        FrameStream::start_paced(tools, src, t, size, screen, true)
     }
 
     /// Comme `start_fit` ; `realtime` faux : les images arrivent aussi vite que l'appelant les prend (file de 3 images), a lui
     /// de les montrer au bon moment (lecture calee sur le son).
-    pub fn start_paced(tools: &Tools, src: &Path, t: f64, size: (u32, u32), cover: bool, realtime: bool) -> Result<FrameStream> {
-        let vf = if cover { format!("scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1}", size.0, size.1) } else { format!("scale={}:{}", size.0, size.1) };
+    pub fn start_paced(tools: &Tools, src: &Path, t: f64, size: (u32, u32), screen: bool, realtime: bool) -> Result<FrameStream> {
+        let vf = if screen { bars_filter(size) } else { format!("scale={}:{}", size.0, size.1) };
         let mut a: Vec<String> = vec!["-v".into(), "error".into(), "-nostdin".into()];
         if realtime { a.push("-re".into()); }
         a.extend(["-ss".into(), format!("{:.4}", t.max(0.0))]);

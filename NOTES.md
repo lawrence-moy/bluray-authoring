@@ -109,11 +109,11 @@ Corrigés, avec un test chacun :
   dernière image ignorées, avec une ligne au journal (`subtitle::until`) ; SRT sans ligne vide entre répliques ; dessins `\p1` retirés et
   couches ASS de même texte affichées une fois (`merge`, qui n'est plus quadratique) ; indications sur deux lignes, ou jamais refermées
   (gardées) ; toutes les formes de `<br>`.
-
-À corriger :
-- [ ] Séquence d'ouverture : pas de repli sur x264 si l'encodeur matériel échoue ; la clé de cache ignore la normalisation du son.
-- [ ] Image de fond des menus : étirée sans décor, rognée avec décor.
-- [ ] Aperçus vidéo : pixels non carrés et rotation pas pris en compte dans `scaled_height` (à vérifier).
+- [x] Séquence d'ouverture : encodée comme les vidéos (`videos::film_clip`), donc repli sur x264 et clé de cache qui tient compte de la
+  normalisation du son. Un ancien cache peut encore contenir une ouverture normalisée sous la clé « non normalisée » : le vider si besoin.
+- [x] Image de fond des menus : toujours rognée (`cover_filter`), jamais étirée.
+- [x] Aperçus : pixels non carrés et rotation pris en compte (`VideoInfo::display_size`) ; l'aperçu des sous-titres montre l'image comme sur
+  le disque, bandes noires comprises (`Fit::Screen`).
 
 ## Menu pop-up pendant la lecture (disque, éditeur, simulateur et vérificateur faits)
 

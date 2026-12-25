@@ -280,7 +280,7 @@ fn frame_png_path(key: &str, file: &str) -> PathBuf {
 fn extract_cover_frame(src: &std::path::Path, fr: &bdauthor_core::design::VideoFrame, dst: &std::path::Path) -> Result<(), String> {
     let tools = bdauthor_core::ffmpeg::Tools::locate().map_err(|e| e.to_string())?;
     let i = bdauthor_core::ffmpeg::probe(&tools, src).map_err(|e| e.to_string())?;
-    let size = (1920, bdauthor_core::framesrc::scaled_height((i.width, i.height), 1920));
+    let size = (1920, bdauthor_core::framesrc::scaled_height(i.display_size(), 1920));
     if let Some(d) = dst.parent() { let _ = std::fs::create_dir_all(d); }
     bdauthor_core::framesrc::write_video_frame_png(&tools, src, size, i.duration_s, fr, dst).map_err(|e| e.to_string())
 }

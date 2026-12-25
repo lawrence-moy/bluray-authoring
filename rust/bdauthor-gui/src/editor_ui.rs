@@ -68,7 +68,7 @@ impl Worker {
                     },
                     (Ok(t), Job::Frame { key, path, at }) => {
                         let r = probe(t, &path).and_then(|i| {
-                            let h = ((640.0 * i.height.max(1) as f64 / i.width.max(1) as f64 / 2.0).round() as u32 * 2).max(2);
+                            let h = bdauthor_core::framesrc::scaled_height(i.display_size(), 640);
                             bdauthor_core::ffmpeg::extract_frame_rgba(t, &path, at.min((i.duration_s - 0.05).max(0.0)), (640, h), true)
                         });
                         match r {

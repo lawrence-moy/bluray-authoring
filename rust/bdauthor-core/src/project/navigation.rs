@@ -1,7 +1,7 @@
 //! Navigation du disque : playlists des videos, « Tout lire », sequence d'ouverture, objets de navigation, index, sons.
 use super::pages::{clip_params, with_ig, Idle, Look, MainPages, Numbers, R_AUDIO, R_RETURN};
-use super::videos::cache_key;
-use super::{add_clip, bad, cached_clip, BuildEnv, Result};
+use super::videos::film_clip;
+use super::{add_clip, bad, BuildEnv, Result};
 use crate::disc::DiscWriter;
 use crate::ffmpeg::{self, Error};
 use crate::i18n::tr;
@@ -63,10 +63,7 @@ fn opening(look: &Look, next: &mut Numbers, files: &mut DiscWriter, env: &mut Bu
     let (src, lang) = (job.path(name), job.lang);
     (env.log)(&trf!("opening sequence {} ...", name));
     let info = ffmpeg::probe(env.tools, &src)?;
-    let cache_file = match &job.cache_dir { Some(d) => Some(d.join(format!("{}.m2ts", cache_key(&src, lang, &job.eopts, &info)?))), None => None };
-    let clip = cached_clip(files, cache_file, |f| {
-        crate::film::make_film_file(env.tools, &src, &[lang], &[], &job.eopts, None, &mut |_| {}, env.cancel, f).map(|_| ())
-    })?;
+    let clip = film_clip(job, &src, &info, (0.95, 0.99), files, env)?;
     let num = next.take_background();
     let sc = add_clip(files, num, &clip, &[lang], &[])?;
     let &(pid, coding, fmt_rate) = sc.audio_codes.first().ok_or_else(|| Error::Format(tr("opening sequence without audio").into()))?;

@@ -124,7 +124,7 @@ pub struct Shown {
 pub struct Player {
     file: PathBuf,
     size: (u32, u32),
-    cover: bool,
+    screen: bool,
     fps: f64,
     frames: FrameStream,
     /// instant de la premiere image du flux d'images, et images recues depuis
@@ -142,12 +142,12 @@ pub struct Player {
 }
 
 impl Player {
-    /// Lit `file` a partir de `t` secondes, en images RGBA de `size` (`cover` : l'image remplit `size`, l'excedent est rogne).
-    pub fn start(file: &Path, t: f64, size: (u32, u32), cover: bool, fps: f64) -> Result<Player, String> {
+    /// Lit `file` a partir de `t` secondes, en images RGBA de `size` (`screen` : comme sur le disque, avec les bandes noires).
+    pub fn start(file: &Path, t: f64, size: (u32, u32), screen: bool, fps: f64) -> Result<Player, String> {
         let tools = Tools::locate().map_err(|e| e.to_string())?;
-        let frames = FrameStream::start_paced(&tools, file, t, size, cover, false).map_err(|e| e.to_string())?;
+        let frames = FrameStream::start_paced(&tools, file, t, size, screen, false).map_err(|e| e.to_string())?;
         let mut p = Player {
-            file: file.to_path_buf(), size, cover, fps: if fps > 1.0 { fps } else { 25.0 },
+            file: file.to_path_buf(), size, screen, fps: if fps > 1.0 { fps } else { 25.0 },
             frames, f_start: t, got: 0, pending: None, frames_done: false, last_frame_t: t, last_resync: Instant::now(),
             audio: None, audio_t0: Instant::now(), track: None, clock: PlayClock::new(t), note: None,
         };
@@ -215,7 +215,7 @@ impl Player {
         if !self.frames_done && self.pending.is_none() && now - self.last_frame_t > 0.5 && self.last_resync.elapsed() > Duration::from_secs(2) {
             if let Ok(tools) = Tools::locate() {
                 let at = now + 0.2;
-                if let Ok(fs) = FrameStream::start_paced(&tools, &self.file, at, self.size, self.cover, false) {
+                if let Ok(fs) = FrameStream::start_paced(&tools, &self.file, at, self.size, self.screen, false) {
                     (self.frames, self.f_start, self.got, self.last_frame_t) = (fs, at, 0, at);
                 }
             }

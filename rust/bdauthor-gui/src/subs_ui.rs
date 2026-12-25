@@ -729,7 +729,7 @@ pub fn preview_window(ctx: &egui::Context, pv: &mut SubPreview, v: &mut VideoEnt
         let mut frame_now: Option<Arc<RgbaImage>> = None;
         if pv.bg == 3 && pv.playing.is_none() {
             let ms = pv.t_ms;
-            let loader = pv.loader.get_or_insert_with(|| FrameLoader::start(&pv.video_file, Fit::Cover, 6));
+            let loader = pv.loader.get_or_insert_with(|| FrameLoader::start(&pv.video_file, Fit::Screen, 6));
             let arrived = loader.poll();
             loader.want(ms, ms as f64 / 1000.0, size);
             if let Some(e) = loader.error(ms, size) {

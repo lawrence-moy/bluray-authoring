@@ -75,6 +75,25 @@ fn annulation_et_erreurs() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Une image de fond qui n'est pas en 16/9 est rognee, pas etiree, comme sur les pages qui ont un decor.
+#[test]
+fn still_background_is_cropped_not_stretched() {
+    let Ok(tools) = Tools::locate() else { eprintln!("ffmpeg absent : test ignore"); return };
+    let dir = workdir("fond");
+    let (png, ts, raw) = (dir.join("f.png"), dir.join("f.ts"), dir.join("f.raw"));
+    let run = |a: &[&str]| assert!(Command::new(&tools.ffmpeg).args(["-y", "-v", "error"]).args(a).status().unwrap().success(), "{a:?}");
+    run(&["-f", "lavfi", "-i", "color=c=blue:size=1000x1000", "-vf", "drawbox=x=400:y=400:w=200:h=200:color=white:t=fill", "-frames:v", "1", png.to_str().unwrap()]);
+    make_still_ts(&tools, &png, &ts, 0.5, (1280, 720), "24000/1001", &EncodeOpts { preset: "ultrafast".into(), ..Default::default() }, &AtomicBool::new(false)).unwrap();
+    let o = probe(&tools, &ts).unwrap();
+    assert_eq!((o.width, o.height, o.sar), (1280, 720, 1.0));
+    run(&["-i", ts.to_str().unwrap(), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", raw.to_str().unwrap()]);
+    let d = std::fs::read(&raw).unwrap();
+    let w = (0..1280).filter(|x| d[360 * 1280 + x] > 150).count();
+    let h = (0..720).filter(|y| d[y * 1280 + 640] > 150).count();
+    assert!(w.abs_diff(256) <= 3 && h.abs_diff(256) <= 3, "{w} x {h}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Un carre blanc au centre de la source garde ses proportions (en 16:15, 200 pixels de large en valent 213), et les bandes sont noires ; pixels carres en sortie.
 #[test]
 fn pictures_are_never_stretched() {

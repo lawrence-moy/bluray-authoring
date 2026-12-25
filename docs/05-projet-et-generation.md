@@ -46,7 +46,7 @@ L'apparence de tous les boutons du projet, sauf ceux qui ont leur propre apparen
 
 Valeurs par défaut des pages (chaque page peut avoir les siennes, voir [Réglages de la page](03-editeur-menus.md#réglages-de-la-page)) :
 
-- **Image de fond** (sinon un fond généré automatiquement) et **durée du fond** ;
+- **Image de fond** (sinon un fond généré automatiquement ; une image qui n'est pas en 16:9 remplit l'écran et ses bords sont rognés) et **durée du fond** ;
 - **Vidéo de fond (animée)**, et **Garder le son de la vidéo de fond** s'il n'y a pas de musique ;
 - **Musique des menus** ;
 - **Rejouer le fond en boucle** (sinon arrêt sur la dernière image).
